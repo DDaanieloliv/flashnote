@@ -401,7 +401,6 @@
     turning = true;
     var vRect = verso.getBoundingClientRect();
     var rRect = recto.getBoundingClientRect();
-    var gutter = vRect.right;
     var stage = document.createElement("div");
     stage.className = "book-turn-stage" + (direction < 0 ? " is-backward" : "");
     stage.setAttribute("aria-hidden", "true");
@@ -446,26 +445,15 @@
     }
 
     var forward = direction > 0;
-    var under = addLeaf(forward ? vRect : rRect, null, forward ? "is-verso" : "is-recto", 1);
-    var facing = addLeaf(forward ? rRect : vRect, forward ? recto : verso, forward ? "is-recto" : "is-verso", 2);
-    var entering = addLeaf(forward ? rRect : vRect, null, forward ? "is-recto" : "is-verso", 3);
-    var exiting = addLeaf(forward ? vRect : rRect, forward ? verso : recto, forward ? "is-verso" : "is-recto", 4);
+    // Advancing: the right (recto) leaf lifts from the gutter and turns left,
+    // bringing the new verso in from -180deg on the left side.
+    // Going back: the left (verso) leaf turns right, bringing the new recto in
+    // from +180deg on the right side.
+    var under = addLeaf(forward ? rRect : vRect, null, forward ? "is-recto" : "is-verso", 1);
+    var facing = addLeaf(forward ? vRect : rRect, forward ? verso : recto, forward ? "is-verso" : "is-recto", 2);
+    var entering = addLeaf(forward ? vRect : rRect, null, forward ? "is-verso" : "is-recto", 3);
+    var exiting = addLeaf(forward ? rRect : vRect, forward ? recto : verso, forward ? "is-recto" : "is-verso", 4);
 
-    var edgeWidth = Math.min(Math.max(distance, 1), 6) * 5;
-    var edges = document.createElement("div");
-    edges.className = "turn-edges";
-    edges.style.height = vRect.height + "px";
-    edges.style.width = edgeWidth + "px";
-    edges.style.top = vRect.top + "px";
-    if (forward) {
-      edges.style.left = rRect.right + "px";
-      edges.style.transformOrigin = (gutter - rRect.right) + "px center";
-    } else {
-      edges.style.left = (vRect.left - edgeWidth) + "px";
-      edges.style.transformOrigin = (gutter - vRect.left + edgeWidth) + "px center";
-    }
-    edges.style.zIndex = "5";
-    stage.appendChild(edges);
     document.body.appendChild(stage);
     turnStage = stage;
 
@@ -480,17 +468,15 @@
     };
 
     if (forward) {
-      exiting.style.transformOrigin = "right center";
-      entering.style.transformOrigin = "left center";
-      play(exiting, [{ transform: "rotateY(0deg)" }, { transform: "rotateY(180deg)" }]);
-      play(entering, [{ transform: "rotateY(-180deg)" }, { transform: "rotateY(0deg)" }]);
-      play(edges, [{ transform: "rotateY(0deg)" }, { transform: "rotateY(-180deg)" }]);
-    } else {
       exiting.style.transformOrigin = "left center";
       entering.style.transformOrigin = "right center";
       play(exiting, [{ transform: "rotateY(0deg)" }, { transform: "rotateY(-180deg)" }]);
       play(entering, [{ transform: "rotateY(180deg)" }, { transform: "rotateY(0deg)" }]);
-      play(edges, [{ transform: "rotateY(0deg)" }, { transform: "rotateY(180deg)" }]);
+    } else {
+      exiting.style.transformOrigin = "right center";
+      entering.style.transformOrigin = "left center";
+      play(exiting, [{ transform: "rotateY(0deg)" }, { transform: "rotateY(180deg)" }]);
+      play(entering, [{ transform: "rotateY(-180deg)" }, { transform: "rotateY(0deg)" }]);
     }
 
     turnTimer = window.setTimeout(function () {
@@ -532,17 +518,14 @@
 
       var target = slotForHref(dest.href);
       var override = link.getAttribute("data-turn-distance");
-      var distance = override !== null
-        ? parseInt(override, 10)
-        : (isFinite(current) && target !== null ? Math.abs(target - current) : 0);
+      var distance = isFinite(current) && target !== null
+        ? Math.abs(target - current)
+        : (override !== null ? parseInt(override, 10) : 0);
       if (!isFinite(distance) || distance < 1) return;
 
-      var direction = 1;
-      if (link.classList.contains("book-leaf-edge")) {
-        direction = link.classList.contains("book-leaf-edge-right") ? 1 : -1;
-      } else if (isFinite(current) && target !== null) {
-        direction = target > current ? 1 : -1;
-      }
+      var direction = isFinite(current) && target !== null
+        ? (target > current ? 1 : -1)
+        : (link.classList.contains("book-leaf-edge-right") ? 1 : -1);
 
       event.preventDefault();
       playTurn(distance, direction, function () {
@@ -557,8 +540,8 @@
       var action = form.getAttribute("action") || window.location.pathname;
       var target = slotForHref(action);
       var distance = isFinite(current) && target !== null ? Math.abs(target - current) : 0;
-      if (distance < 1 || target <= current) return;
-      playTurn(distance, 1, function () {});
+      if (distance < 1) return;
+      playTurn(distance, target > current ? 1 : -1, function () {});
     });
   }
 

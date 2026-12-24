@@ -3242,18 +3242,10 @@ body {
   background-attachment: fixed;
 }
 
-/* Binding headband and typed chapter index */
+/* Typed chapter index */
 
 .topbar {
   border-bottom: 2px solid var(--ink);
-}
-
-.topbar::before {
-  content: "";
-  display: block;
-  height: 4px;
-  background: repeating-linear-gradient(90deg, var(--ink) 0 14px, var(--line-strong) 14px 18px);
-  opacity: 0.65;
 }
 
 .topbar-inner {
@@ -3298,7 +3290,6 @@ body {
   margin: 0 auto;
   padding: 0 var(--edge-right-w, 0px) 16px var(--edge-left-w, 0px);
   filter: drop-shadow(0 18px 26px var(--page-shadow));
-  animation: leaf-settle 280ms ease-out both;
 }
 
 .book.is-single-leaf {
@@ -3815,15 +3806,10 @@ body {
 /* =========================================================================
    Page-turn animation — BookReader 2-up leaf flip
    The outgoing leaf hinges at the center gutter and rotates 180deg over its
-   facing page while the incoming leaf rotates in from -180deg (or +180deg);
-   the striped leaf-edge stack sweeps across the gutter with it. The duration
-   grows with the number of leaves skipped, as on archive.org's 2-up reader.
+   facing page while the incoming leaf rotates in from -180deg (or +180deg).
+   The leaf edges stay fixed while the sheet turns; duration grows with the
+   number of leaves skipped, as on archive.org's 2-up reader.
    ========================================================================= */
-
-@keyframes leaf-settle {
-  from { opacity: 0.65; transform: translateY(6px) scale(0.994); }
-  to { opacity: 1; transform: none; }
-}
 
 .book-turn-stage {
   position: fixed;
@@ -3843,20 +3829,6 @@ body {
   width: 100%;
   height: 100%;
   min-height: 0;
-}
-
-.turn-edges {
-  position: absolute;
-  background-image: var(--edge-texture);
-  background-repeat: repeat;
-  backface-visibility: hidden;
-  border-radius: 4px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .book {
-    animation: none !important;
-  }
 }
 
 .sr-only {
