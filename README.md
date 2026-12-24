@@ -178,19 +178,21 @@ The UI defaults from the browser `Accept-Language` header and can be switched be
 
 ## UI design and where UI functionality lives
 
-The UI uses a monochrome notebook/typewriter visual direction:
+The UI uses a monochrome open-book/typewriter visual direction:
 
 - palette: `#1f1f1f`, `#4d4d4d`, `#8a8a8a`, `#c7c7c7`, `#ececec` (with light/dark grayscale variants)
-- typed brand: `FlashNote` is rendered in a monospace wordmark with a blinking caret (`_`) in the top bar
-- notebook inputs: text inputs/textareas use ruled-paper styling (line rules and margin rule) to feel like writing on lined paper
+- open-book composition: every screen is a two-page spread (`BookSpread` in `src/views.rs`) with verso/recto leaves, a shaded center gutter/spine, stacked leaf edges, running heads (verso `FlashNote`, recto chapter), typed folio numbers and CSS-counter chapter numbers in the top nav; on narrow screens the leaves stack into successive pages
+- typed brand: `FlashNote` is rendered in a monospace wordmark with a blinking caret (`_`) in the top bar and in the verso running head; page titles, labels, folios and card text stay monospace/typewritten
+- notebook inputs: text inputs/textareas use ruled-paper styling (line rules and margin rule) to feel like writing on lined paper; pages themselves carry faint horizontal rules
+- spread mapping: decks index | new deck, deck settings | notes, review question | answer/reveal & rating, stats cards | chart & per-deck ledger, storage overview/cloud | archives, note front | back (with `form="note-form"` associating split fields); the image occlusion editor sits on a fold-out plate below the spread
 - distraction-free surfaces: flat grayscale panels, minimal shadows, grayscale review rating buttons
 
 UI responsibilities are split by file:
 
 | File | UI responsibility |
 | --- | --- |
-| `src/views.rs` | Server-rendered HTML structure for every page (Maud templates): layout/top bar/brand markup, deck/note/review/stats/storage pages, forms, tables, SVG occlusion rendering in review cards. |
-| `static/app.css` | Visual design and layout: palette/tokens, typography, responsive layout, notebook ruled inputs, typed brand/caret animation, review/stats/storage styling, light/dark theme behavior. |
+| `src/views.rs` | Server-rendered HTML structure for every page (Maud templates): `BookSpread` verso/recto composition, running heads/folios, top bar/brand markup, deck/note/review/stats/storage pages, forms, tables, SVG occlusion rendering in review cards. |
+| `static/app.css` | Visual design and layout: palette/tokens, typography, open-book spread (gutter, leaf edges, running heads, folios, fold-out plate, responsive stacking), notebook ruled inputs, typed brand/caret animation, review/stats/storage styling, light/dark theme behavior. |
 | `static/app.js` | Progressive UI behavior: review keyboard shortcuts, confirm dialogs, submit locking, image upload/drag-drop widgets, note type switching helpers, small form UX. |
 | `static/occlusion-editor.js` | Interactive occlusion editor UI: SVG canvas drawing (rect/ellipse/polygon), selection/drag/delete/undo, preview rendering, shape serialization for note forms. |
 | `src/handlers.rs` | UI-facing request handling: renders pages, validates form input, sets flash messages/redirects, serves embedded static assets/media, handles storage/backup/cloud actions. |
@@ -217,7 +219,7 @@ src/
   storage.rs    External data paths, ZIP backup/restore, SHA-256 verification, S3-compatible sync
   i18n.rs       EN / PT-BR strings and helpers
 static/
-  app.css                 Full responsive light/dark stylesheet (notebook/typed monochrome theme)
+  app.css                 Full responsive light/dark stylesheet (open-book typed monochrome theme)
   app.js                  Progressive enhancements, image widgets, review keys, upload helpers
   occlusion-editor.js     SVG occlusion editor
 ```

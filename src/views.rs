@@ -222,8 +222,82 @@ fn note_preview(note: &Note, lang: Lang) -> (String, String) {
 }
 
 // ---------------------------------------------------------------------------
-// Layout
+// Open-book layout
 // ---------------------------------------------------------------------------
+
+/// A two-page spread (verso + recto) with an optional fold-out plate below.
+/// Every screen of the program is composed as a leaf of one book:
+/// verso carries the running title, recto carries the chapter, and both pages
+/// have typed folios. A single-leaf spread is used for error pages.
+pub struct BookSpread {
+    pub chapter: String,
+    pub folio: (&'static str, &'static str),
+    pub left: Html,
+    pub right: Html,
+    pub plate: Option<Html>,
+    pub owner: Option<Html>,
+    pub single: bool,
+}
+
+impl BookSpread {
+    pub fn spread(chapter: impl Into<String>, folio: (&'static str, &'static str), left: Html, right: Html) -> Self {
+        Self {
+            chapter: chapter.into(),
+            folio,
+            left,
+            right,
+            plate: None,
+            owner: None,
+            single: false,
+        }
+    }
+
+    pub fn single(chapter: impl Into<String>, content: Html) -> Self {
+        Self {
+            chapter: chapter.into(),
+            folio: ("—", "—"),
+            left: content,
+            right: html! {},
+            plate: None,
+            owner: None,
+            single: true,
+        }
+    }
+
+    pub fn with_plate(mut self, plate: Html) -> Self {
+        self.plate = Some(plate);
+        self
+    }
+
+    pub fn with_owner(mut self, owner: Html) -> Self {
+        self.owner = Some(owner);
+        self
+    }
+}
+
+fn running_head(lang: Lang, chapter: &str, recto: bool) -> Html {
+    html! {
+        div class="page-running-head" {
+            @if recto {
+                span class="running-chapter" { (chapter) }
+                span class="running-rule" {}
+                span class="running-title" title=(lang.t("app_tagline")) { "FlashNote" }
+            } @else {
+                span class="running-title" title=(lang.t("app_tagline")) { "FlashNote" }
+                span class="running-rule" {}
+                span class="running-chapter" { (chapter) }
+            }
+        }
+    }
+}
+
+fn folio(number: &str, recto: bool) -> Html {
+    html! {
+        div class=(if recto { "page-folio is-recto" } else { "page-folio is-verso" }) aria-hidden="true" {
+            "— " (number) " —"
+        }
+    }
+}
 
 pub fn layout(
     lang: Lang,
@@ -231,10 +305,53 @@ pub fn layout(
     active: &str,
     next: &str,
     flash: Option<&str>,
-    content: Html,
+    spread: BookSpread,
 ) -> Html {
     let next_enc = enc(next);
     let flash_msg = flash.and_then(|code| lang.flash(code));
+    let chapter = spread.chapter;
+    let book = if spread.single {
+        html! {
+            div class="book is-single-leaf" {
+                div class="book-leaf-edge book-leaf-edge-left" aria-hidden="true" {}
+                div class="book-spread is-single" {
+                    section class="book-page is-verso is-single-page" {
+                        (running_head(lang, &chapter, false))
+                        div class="page-body" { (spread.left) }
+                        (folio(spread.folio.0, false))
+                    }
+                }
+                div class="book-leaf-edge book-leaf-edge-right" aria-hidden="true" {}
+            }
+        }
+    } else {
+        html! {
+            div class="book" {
+                div class="book-leaf-edge book-leaf-edge-left" aria-hidden="true" {}
+                div class="book-spread" {
+                    section class="book-page is-verso" {
+                        (running_head(lang, &chapter, false))
+                        div class="page-body" { (spread.left) }
+                        (folio(spread.folio.0, false))
+                    }
+                    div class="book-spine" aria-hidden="true" {}
+                    section class="book-page is-recto" {
+                        (running_head(lang, &chapter, true))
+                        div class="page-body" { (spread.right) }
+                        (folio(spread.folio.1, true))
+                    }
+                    @if let Some(plate) = spread.plate {
+                        div class="book-plate" {
+                            (running_head(lang, &chapter, true))
+                            div class="page-body" { (plate) }
+                            (folio("PL. I", true))
+                        }
+                    }
+                }
+                div class="book-leaf-edge book-leaf-edge-right" aria-hidden="true" {}
+            }
+        }
+    };
     html! {
         (DOCTYPE)
         html lang=(lang.code()) {
@@ -275,7 +392,10 @@ pub fn layout(
                     @if let Some(msg) = flash_msg {
                         div class="alert alert-success" role="status" { (msg) }
                     }
-                    (content)
+                    @if let Some(owner) = spread.owner {
+                        (owner)
+                    }
+                    (book)
                 }
                 footer class="site-footer" {
                     p { (lang.t("footer_line")) }
@@ -294,7 +414,7 @@ pub fn error_page(lang: Lang, next: &str, title: &str, message: &str) -> Html {
             a class="btn btn-primary" href="/decks" { (lang.t("go_home")) }
         }
     };
-    layout(lang, title, "", next, None, content)
+    layout(lang, title, "", next, None, BookSpread::single(lang.t("error"), content))
 }
 
 // ---------------------------------------------------------------------------
@@ -490,7 +610,7 @@ pub fn decks_page(
     form_description: &str,
     error: Option<&str>,
 ) -> Html {
-    let content = html! {
+    let left = html! {
         div class="page-head" {
             div {
                 h1 { (lang.t("decks_title")) }
@@ -539,6 +659,9 @@ pub fn decks_page(
                 }
             }
         }
+    };
+    let right = html! {
+        div class="margin-label" { (lang.t("book_contents")) }
         section class="panel new-deck-panel" id="new-deck" {
             div class="panel-head" {
                 h2 { (lang.t("new_deck")) }
@@ -550,15 +673,20 @@ pub fn decks_page(
                 }
                 div class="field" {
                     label for="deck-description" { (lang.t("deck_description")) }
-                    textarea id="deck-description" name="description" rows="2" placeholder=(lang.t("deck_description_placeholder")) maxlength="2000" { (form_description) }
+                    textarea id="deck-description" name="description" rows="3" placeholder=(lang.t("deck_description_placeholder")) maxlength="2000" { (form_description) }
                 }
                 div class="form-actions" {
                     button class="btn btn-primary" type="submit" { (lang.t("create_deck")) }
                 }
             }
         }
+        section class="typed-note" {
+            h3 { (lang.t("book_ledger")) }
+            p { (lang.t("deck_due_count_hint")) " · " (lang.t("badge_new")) " / " (lang.t("badge_learning")) " / " (lang.t("badge_due")) }
+        }
     };
-    layout(lang, lang.t("decks_title"), "decks", next, flash, content)
+    layout(lang, lang.t("decks_title"), "decks", next, flash,
+        BookSpread::spread(lang.t("nav_decks"), ("01", "02"), left, right))
 }
 
 // ---------------------------------------------------------------------------
@@ -618,7 +746,7 @@ pub fn deck_detail_page(
     let counts = &data.counts;
     let q = data.query.trim();
     let settings = &data.settings;
-    let content = html! {
+    let left = html! {
         a class="crumb" href="/decks" { "← " (lang.t("nav_decks")) }
         section class="deck-hero card" {
             div class="deck-hero-main" {
@@ -640,37 +768,6 @@ pub fn deck_detail_page(
                 div class="stat stat-learning" { span class="stat-num" { (counts.learning_due) } span class="stat-label" { (lang.t("badge_learning")) } }
                 div class="stat stat-due" { span class="stat-num" { (counts.review_due) } span class="stat-label" { (lang.t("badge_due")) } }
                 div class="stat" { span class="stat-num" { (counts.total) } span class="stat-label" { (lang.t("badge_total")) } }
-            }
-        }
-
-        section class="panel notes-panel" id="notes" {
-            div class="panel-head" {
-                h2 { (lang.t("notes_section")) }
-                span class="count-pill" { (data.note_total) }
-            }
-            form class="search-bar" method="get" action=(format!("/decks/{}", deck.id)) {
-                input type="search" name="q" value=(q) placeholder=(lang.t("search_notes_placeholder")) aria-label=(lang.t("search_notes_placeholder"));
-                button class="btn btn-outline btn-sm" type="submit" { (lang.t("search")) }
-                @if !q.is_empty() {
-                    a class="btn btn-ghost btn-sm" href=(format!("/decks/{}", deck.id)) { (lang.t("cancel")) }
-                }
-            }
-            @if data.notes.is_empty() {
-                @if data.note_total == 0 {
-                    div class="empty-state small" {
-                        h3 { (lang.t("no_notes_title")) }
-                        p { (lang.t("no_notes_body")) }
-                        a class="btn btn-primary btn-sm" href=(format!("/decks/{}/notes/new", deck.id)) { "+ " (lang.t("add_note")) }
-                    }
-                } @else {
-                    div class="empty-state small" { p { (lang.t("no_search_results")) } }
-                }
-            } @else {
-                ul class="note-list" {
-                    @for item in &data.notes {
-                        (note_row(lang, item, data.now))
-                    }
-                }
             }
         }
 
@@ -737,7 +834,41 @@ pub fn deck_detail_page(
             }
         }
     };
-    layout(lang, &deck.name, "decks", next, flash, content)
+    let right = html! {
+        div class="margin-label" { (lang.t("notes_section")) }
+        section class="panel notes-panel" id="notes" {
+            div class="panel-head" {
+                h2 { (lang.t("notes_section")) }
+                span class="count-pill" { (data.note_total) }
+            }
+            form class="search-bar" method="get" action=(format!("/decks/{}", deck.id)) {
+                input type="search" name="q" value=(q) placeholder=(lang.t("search_notes_placeholder")) aria-label=(lang.t("search_notes_placeholder"));
+                button class="btn btn-outline btn-sm" type="submit" { (lang.t("search")) }
+                @if !q.is_empty() {
+                    a class="btn btn-ghost btn-sm" href=(format!("/decks/{}", deck.id)) { (lang.t("cancel")) }
+                }
+            }
+            @if data.notes.is_empty() {
+                @if data.note_total == 0 {
+                    div class="empty-state small" {
+                        h3 { (lang.t("no_notes_title")) }
+                        p { (lang.t("no_notes_body")) }
+                        a class="btn btn-primary btn-sm" href=(format!("/decks/{}/notes/new", deck.id)) { "+ " (lang.t("add_note")) }
+                    }
+                } @else {
+                    div class="empty-state small" { p { (lang.t("no_search_results")) } }
+                }
+            } @else {
+                ul class="note-list" {
+                    @for item in &data.notes {
+                        (note_row(lang, item, data.now))
+                    }
+                }
+            }
+        }
+    };
+    layout(lang, &deck.name, "decks", next, flash,
+        BookSpread::spread(&deck.name, ("03", "04"), left, right))
 }
 
 fn icon_review() -> Html {
@@ -754,7 +885,7 @@ fn icon_review() -> Html {
 
 pub fn choose_type_page(lang: Lang, next: &str, flash: Option<&str>, data: &ChooseTypeData) -> Html {
     let deck = &data.deck;
-    let content = html! {
+    let left = html! {
         a class="crumb" href=(format!("/decks/{}", deck.id)) { "← " (deck.name) }
         div class="page-head" {
             div {
@@ -762,6 +893,13 @@ pub fn choose_type_page(lang: Lang, next: &str, flash: Option<&str>, data: &Choo
                 p class="sub" { (lang.t("choose_type")) }
             }
         }
+        section class="typed-note" {
+            h3 { (lang.t("book_contents")) }
+            p { (lang.t("choose_type")) " · " (deck.name) }
+        }
+    };
+    let right = html! {
+        div class="margin-label" { (lang.t("choose_type")) }
         div class="type-grid" {
             @for ty in NoteType::ALL {
                 a class="type-card card" href=(format!("/decks/{}/notes/new?type={}", deck.id, ty.as_str())) {
@@ -775,19 +913,24 @@ pub fn choose_type_page(lang: Lang, next: &str, flash: Option<&str>, data: &Choo
             }
         }
     };
-    layout(lang, lang.t("new_note_title"), "decks", next, flash, content)
+    layout(lang, lang.t("new_note_title"), "decks", next, flash,
+        BookSpread::spread(lang.t("new_note_title"), ("05", "06"), left, right))
 }
 
 // ---------------------------------------------------------------------------
 // Note editor
 // ---------------------------------------------------------------------------
 
-fn image_widget(lang: Lang, name: &str, label: &str, media: Option<&Media>) -> Html {
+fn image_widget(lang: Lang, name: &str, label: &str, media: Option<&Media>, form_id: Option<&str>) -> Html {
     html! {
         div class="image-field" data-image-field=(name)
             data-label-empty=(lang.t("upload_image")) data-label-replace=(lang.t("replace_image")) {
             span class="field-label" { (label) }
-            input type="hidden" name=(name) value=(media.map(|m| m.id.as_str()).unwrap_or("")) class="image-id-input";
+            @if let Some(fid) = form_id {
+                input type="hidden" name=(name) form=(fid) value=(media.map(|m| m.id.as_str()).unwrap_or("")) class="image-id-input";
+            } @else {
+                input type="hidden" name=(name) value=(media.map(|m| m.id.as_str()).unwrap_or("")) class="image-id-input";
+            }
             div class="image-preview" hidden[media.is_none()] {
                 @if let Some(m) = media {
                     img src=(m.url()) alt=(lang.t("image_alt")) {}
@@ -982,38 +1125,7 @@ pub fn note_editor_page(
     };
     let is_occlusion = matches!(data.kind, NoteEditorKind::Occlusion { .. });
 
-    let fields = match &data.kind {
-        NoteEditorKind::Basic { front, back } => html! {
-            div class="field" {
-                label for="field-front" { (lang.t("field_front")) }
-                textarea id="field-front" name="front" rows="4" placeholder=(lang.t("placeholder_front")) maxlength="20000" required { (front) }
-            }
-            div class="field" {
-                label for="field-back" { (lang.t("field_back")) }
-                textarea id="field-back" name="back" rows="4" placeholder=(lang.t("placeholder_back")) maxlength="20000" required { (back) }
-            }
-        },
-        NoteEditorKind::ImageQa {
-            question,
-            question_image,
-            answer,
-            answer_image,
-        } => html! {
-            div class="field" {
-                label for="field-question" { (lang.t("field_question")) }
-                textarea id="field-question" name="question" rows="3" placeholder=(lang.t("placeholder_question")) maxlength="20000" { (question) }
-            }
-            (image_widget(lang, "question_image", lang.t("field_question_image"), question_image.as_ref()))
-            div class="field" {
-                label for="field-answer" { (lang.t("field_answer")) }
-                textarea id="field-answer" name="answer" rows="3" placeholder=(lang.t("placeholder_answer")) maxlength="20000" { (answer) }
-            }
-            (image_widget(lang, "answer_image", lang.t("field_answer_image"), answer_image.as_ref()))
-        },
-        NoteEditorKind::Occlusion { .. } => occlusion_editor(lang, &data.kind),
-    };
-
-    let content = html! {
+    let head = html! {
         a class="crumb" href=(format!("/decks/{}", data.deck_id)) { "← " (data.deck_name) }
         div class="page-head" {
             div {
@@ -1030,26 +1142,116 @@ pub fn note_editor_page(
         @if is_edit {
             p class="hint-banner" { (lang.t("note_type_locked_hint")) }
         }
-        form id="note-form" method="post" action=(action) class="note-form" data-note-type=(ty.as_str()) {
-            input type="hidden" name="note_type" value=(ty.as_str());
+    };
+
+    let spread = if is_occlusion {
+        let tags = html! {
+            div class="field tags-field" {
+                label for="field-tags" { (lang.t("field_tags")) }
+                input id="field-tags" name="tags" type="text" value=(data.tags) placeholder=(lang.t("field_tags_placeholder")) maxlength="2000" autocomplete="off";
+                p class="help" { (lang.t("field_tags_help")) }
+            }
+        };
+        let plate = html! {
+            form id="note-form" method="post" action=(action) class="note-form" data-note-type=(ty.as_str()) {
+                input type="hidden" name="note_type" value=(ty.as_str());
+                (occlusion_editor(lang, &data.kind))
+                section class="panel note-fields" {
+                    (tags)
+                    div class="form-actions" {
+                        button class="btn btn-primary" type="submit" { (submit_label) }
+                        a class="btn btn-ghost" href=(format!("/decks/{}", data.deck_id)) { (lang.t("cancel")) }
+                    }
+                }
+            }
+        };
+        let left = html! {
+            (head)
+            section class="typed-note" {
+                h3 { (lang.t("occlusion_editor_title")) }
+                p { (lang.t("cards_generated_hint")) }
+            }
+        };
+        let right = html! {
+            div class="margin-label" { (lang.t("book_editor_guide")) }
+            section class="typed-note guide-list" {
+                h3 { (lang.t("book_editor_guide")) }
+                p { (lang.t("hint_select")) }
+                p { (lang.t("hint_rect")) " " (lang.t("hint_ellipse")) " " (lang.t("hint_polygon")) }
+                p { (lang.t("edit_keeps_schedule_hint")) }
+            }
+            script src="/static/occlusion-editor.js" defer {}
+        };
+        BookSpread::spread(title, ("07", "08"), left, right).with_plate(plate)
+    } else {
+        let (owner_label, front_fields, back_fields) = match &data.kind {
+            NoteEditorKind::Basic { front, back } => (
+                lang.t("field_front"),
+                html! {
+                    div class="field" {
+                        label for="field-front" { (lang.t("field_front")) }
+                        textarea id="field-front" name="front" form="note-form" rows="6" placeholder=(lang.t("placeholder_front")) maxlength="20000" required { (front) }
+                    }
+                },
+                html! {
+                    div class="field" {
+                        label for="field-back" { (lang.t("field_back")) }
+                        textarea id="field-back" name="back" form="note-form" rows="6" placeholder=(lang.t("placeholder_back")) maxlength="20000" required { (back) }
+                    }
+                },
+            ),
+            NoteEditorKind::ImageQa {
+                question,
+                question_image,
+                answer,
+                answer_image,
+            } => (
+                lang.t("field_question"),
+                html! {
+                    div class="field" {
+                        label for="field-question" { (lang.t("field_question")) }
+                        textarea id="field-question" name="question" form="note-form" rows="4" placeholder=(lang.t("placeholder_question")) maxlength="20000" { (question) }
+                    }
+                    (image_widget(lang, "question_image", lang.t("field_question_image"), question_image.as_ref(), Some("note-form")))
+                },
+                html! {
+                    div class="field" {
+                        label for="field-answer" { (lang.t("field_answer")) }
+                        textarea id="field-answer" name="answer" form="note-form" rows="4" placeholder=(lang.t("placeholder_answer")) maxlength="20000" { (answer) }
+                    }
+                    (image_widget(lang, "answer_image", lang.t("field_answer_image"), answer_image.as_ref(), Some("note-form")))
+                },
+            ),
+            NoteEditorKind::Occlusion { .. } => unreachable!(),
+        };
+        let owner = html! {
+            form id="note-form" method="post" action=(action) class="note-form" data-note-type=(ty.as_str()) {
+                input type="hidden" name="note_type" value=(ty.as_str());
+            }
+        };
+        let left = html! {
+            (head)
+            div class="margin-label" { (owner_label) }
+            section class="panel note-fields" { (front_fields) }
+        };
+        let right = html! {
+            div class="margin-label" { (lang.t(if matches!(data.kind, NoteEditorKind::Basic { .. }) { "field_back" } else { "field_answer" })) }
             section class="panel note-fields" {
-                (fields)
+                (back_fields)
                 div class="field tags-field" {
                     label for="field-tags" { (lang.t("field_tags")) }
-                    input id="field-tags" name="tags" type="text" value=(data.tags) placeholder=(lang.t("field_tags_placeholder")) maxlength="2000" autocomplete="off";
+                    input id="field-tags" name="tags" form="note-form" type="text" value=(data.tags) placeholder=(lang.t("field_tags_placeholder")) maxlength="2000" autocomplete="off";
                     p class="help" { (lang.t("field_tags_help")) }
                 }
                 div class="form-actions" {
-                    button class="btn btn-primary" type="submit" { (submit_label) }
+                    button class="btn btn-primary" type="submit" form="note-form" { (submit_label) }
                     a class="btn btn-ghost" href=(format!("/decks/{}", data.deck_id)) { (lang.t("cancel")) }
                 }
             }
-        }
-        @if is_occlusion {
-            script src="/static/occlusion-editor.js" defer {}
-        }
+        };
+        BookSpread::spread(title, ("07", "08"), left, right).with_owner(owner)
     };
-    layout(lang, title, "decks", next, flash, content)
+    layout(lang, title, "decks", next, flash, spread)
 }
 
 // ---------------------------------------------------------------------------
@@ -1067,7 +1269,84 @@ fn occl_frame(image: &ImageView, svg: Html) -> Html {
 
 pub fn review_page(lang: Lang, next: &str, flash: Option<&str>, data: &ReviewData) -> Html {
     let show = data.show_answer;
-    let content = html! {
+    let reveal_url = format!("/review/{}?show=1", data.card_id);
+
+    let question = match &data.content {
+        ReviewContent::Basic { front, .. } => html! {
+            section class="review-section review-question" {
+                span class="section-label" { (lang.t("review_question_label")) }
+                div class="card-text" { (front) }
+            }
+        },
+        ReviewContent::ImageQa { question, question_image, .. } => html! {
+            section class="review-section review-question" {
+                span class="section-label" { (lang.t("review_question_label")) }
+                @if !question.is_empty() {
+                    div class="card-text" { (question) }
+                }
+                @if let Some(img) = question_image {
+                    div class="card-image" { img src=(img.url) alt=(lang.t("image_alt")) {} }
+                }
+            }
+        },
+        ReviewContent::Occlusion { header, image, shapes, mode, active_id, .. } => {
+            let instruction = match mode {
+                OcclusionMode::HideAllGuessOne => Some(lang.t("occl_instruction_guess_one")),
+                OcclusionMode::HideOneGuessOne => Some(lang.t("occl_instruction_hide_one")),
+                OcclusionMode::HideAllRevealAll => Some(lang.t("occl_instruction_hide_all")),
+            };
+            html! {
+                section class="review-section review-question occl-review" {
+                    @if instruction.is_some() {
+                        span class="section-label" { (lang.t("review_question_label")) }
+                    }
+                    @if !header.is_empty() {
+                        div class="card-text occl-header" { (header) }
+                    }
+                    (occl_frame(image, occlusion_svg(shapes, *mode, active_id.as_deref(), show)))
+                    @if !show {
+                        @if let Some(ins) = instruction {
+                            p class="occl-instruction" { (ins) }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    let answer = match &data.content {
+        ReviewContent::Basic { back, .. } => html! {
+            section class="review-section review-answer" {
+                span class="section-label" { (lang.t("review_answer_label")) }
+                div class="card-text" { (back) }
+            }
+        },
+        ReviewContent::ImageQa { answer, answer_image, .. } => html! {
+            section class="review-section review-answer" {
+                span class="section-label" { (lang.t("review_answer_label")) }
+                @if !answer.is_empty() {
+                    div class="card-text" { (answer) }
+                }
+                @if let Some(img) = answer_image {
+                    div class="card-image" { img src=(img.url) alt=(lang.t("image_alt")) {} }
+                }
+            }
+        },
+        ReviewContent::Occlusion { extra, .. } => {
+            if !extra.is_empty() {
+                html! {
+                    section class="review-section review-answer" {
+                        span class="section-label" { (lang.t("review_answer_label")) }
+                        div class="card-text" { (extra) }
+                    }
+                }
+            } else {
+                html! {}
+            }
+        }
+    };
+
+    let left = html! {
         div class="review-top" {
             div class="review-nav" {
                 a class="crumb" href=(format!("/decks/{}", data.deck_id)) { "← " (data.deck_name) }
@@ -1089,76 +1368,23 @@ pub fn review_page(lang: Lang, next: &str, flash: Option<&str>, data: &ReviewDat
                 a class="btn btn-ghost btn-sm" href=(format!("/decks/{}", data.deck_id)) { (lang.t("back_to_deck")) }
             }
         }
-
-        article class="review-card card" data-review-card data-show-answer=(if show { "true" } else { "false" }) {
-            @match &data.content {
-                ReviewContent::Basic { front, back } => {
-                    section class="review-section review-question" {
-                        span class="section-label" { (lang.t("review_question_label")) }
-                        div class="card-text" { (front) }
+        article class="review-card card book-leaf-card" data-review-card data-show-answer=(if show { "true" } else { "false" }) {
+            (question)
+            @if !show {
+                div class="review-reveal" {
+                    a class="btn btn-primary btn-wide" id="show-answer-btn" href=(reveal_url) {
+                        (lang.t("show_answer")) kbd { "Space" }
                     }
-                    @if show {
-                        div class="answer-divider" {}
-                        section class="review-section review-answer" {
-                            span class="section-label" { (lang.t("review_answer_label")) }
-                            div class="card-text" { (back) }
-                        }
-                    }
-                }
-                ReviewContent::ImageQa { question, question_image, answer, answer_image } => {
-                    section class="review-section review-question" {
-                        span class="section-label" { (lang.t("review_question_label")) }
-                        @if !question.is_empty() {
-                            div class="card-text" { (question) }
-                        }
-                        @if let Some(img) = question_image {
-                            div class="card-image" { img src=(img.url) alt=(lang.t("image_alt")) {} }
-                        }
-                    }
-                    @if show {
-                        div class="answer-divider" {}
-                        section class="review-section review-answer" {
-                            span class="section-label" { (lang.t("review_answer_label")) }
-                            @if !answer.is_empty() {
-                                div class="card-text" { (answer) }
-                            }
-                            @if let Some(img) = answer_image {
-                                div class="card-image" { img src=(img.url) alt=(lang.t("image_alt")) {} }
-                            }
-                        }
-                    }
-                }
-                ReviewContent::Occlusion { header, extra, image, shapes, mode, active_id } => {
-                    @let instruction = match mode {
-                        OcclusionMode::HideAllGuessOne => Some(lang.t("occl_instruction_guess_one")),
-                        OcclusionMode::HideOneGuessOne => Some(lang.t("occl_instruction_hide_one")),
-                        OcclusionMode::HideAllRevealAll => Some(lang.t("occl_instruction_hide_all")),
-                    };
-                    section class="review-section review-question occl-review" {
-                        @if instruction.is_some() {
-                            span class="section-label" { (lang.t("review_question_label")) }
-                        }
-                        @if !header.is_empty() {
-                            div class="card-text occl-header" { (header) }
-                        }
-                        (occl_frame(image, occlusion_svg(shapes, *mode, active_id.as_deref(), show)))
-                        @if !show {
-                            @if let Some(ins) = instruction {
-                                p class="occl-instruction" { (ins) }
-                            }
-                        }
-                    }
-                    @if show && !extra.is_empty() {
-                        div class="answer-divider" {}
-                        section class="review-section review-answer" {
-                            span class="section-label" { (lang.t("review_answer_label")) }
-                            div class="card-text" { (extra) }
-                        }
-                    }
+                    p class="key-hint" { (lang.t("review_keyboard_hint_question")) }
                 }
             }
+        }
+    };
 
-            @if show {
+    let right = if show {
+        html! {
+            article class="review-card card book-leaf-card" {
+                (answer)
                 form method="post" action=(format!("/review/{}/answer", data.card_id)) id="rating-form" class="rating-form" {
                     div class="rating-row" {
                         @for (rating, label_key, css, kbd) in [
@@ -1177,21 +1403,25 @@ pub fn review_page(lang: Lang, next: &str, flash: Option<&str>, data: &ReviewDat
                     }
                     p class="key-hint" { (lang.t("review_keyboard_hint_answer")) }
                 }
-            } @else {
-                div class="review-reveal" {
-                    a class="btn btn-primary btn-wide" id="show-answer-btn" href=(format!("/review/{}?show=1", data.card_id)) {
-                        (lang.t("show_answer")) kbd { "Space" }
-                    }
-                    p class="key-hint" { (lang.t("review_keyboard_hint_question")) }
-                }
+            }
+        }
+    } else {
+        html! {
+            a class="book-unturned" href=(reveal_url) aria-label=(lang.t("book_turn_page")) {
+                span class="book-unturned-icon" aria-hidden="true" { "→" }
+                span class="book-unturned-text" { (lang.t("book_turn_page")) }
+                span class="key-hint" { (lang.t("review_keyboard_hint_question")) }
             }
         }
     };
-    layout(lang, &format!("{} · {}", lang.t("review_label"), data.deck_name), "decks", next, flash, content)
+
+    let chapter = format!("{} · {}", lang.t("review_label"), data.deck_name);
+    layout(lang, &chapter, "decks", next, flash,
+        BookSpread::spread(chapter.clone(), ("09", "10"), left, right))
 }
 
 pub fn done_page(lang: Lang, next: &str, flash: Option<&str>, data: &DoneData) -> Html {
-    let content = html! {
+    let left = html! {
         a class="crumb" href=(format!("/decks/{}", data.deck_id)) { "← " (data.deck_name) }
         section class="done-card card" {
             div class="done-icon" aria-hidden="true" {
@@ -1212,18 +1442,26 @@ pub fn done_page(lang: Lang, next: &str, flash: Option<&str>, data: &DoneData) -
                     p class="next-due" { (lang.t("next_card_due")) " " (format_duration(lang, due - data.now)) }
                 }
             }
-            div class="done-actions" {
-                a class="btn btn-primary" href=(format!("/decks/{}", data.deck_id)) { (lang.t("back_to_deck")) }
-                @if data.can_undo {
-                    form method="post" action="/review/undo" {
-                        input type="hidden" name="next" value=(format!("/decks/{}/review", data.deck_id));
-                        button class="btn btn-outline" type="submit" { (lang.t("review_undo")) }
-                    }
+        }
+    };
+    let right = html! {
+        div class="margin-label" { (lang.t("book_end_of_chapter")) }
+        section class="typed-note" {
+            h3 { (lang.t("book_end_of_chapter")) }
+            p { (data.deck_name) }
+        }
+        div class="done-actions" {
+            a class="btn btn-primary" href=(format!("/decks/{}", data.deck_id)) { (lang.t("back_to_deck")) }
+            @if data.can_undo {
+                form method="post" action="/review/undo" {
+                    input type="hidden" name="next" value=(format!("/decks/{}/review", data.deck_id));
+                    button class="btn btn-outline" type="submit" { (lang.t("review_undo")) }
                 }
             }
         }
     };
-    layout(lang, lang.t("review_done_title"), "decks", next, flash, content)
+    layout(lang, lang.t("review_done_title"), "decks", next, flash,
+        BookSpread::spread(lang.t("review_done_title"), ("09", "10"), left, right))
 }
 
 // ---------------------------------------------------------------------------
@@ -1241,7 +1479,7 @@ pub fn stats_page(lang: Lang, next: &str, flash: Option<&str>, stats: &GlobalSta
         Some(r) => format!("{:.0}%", r * 100.0),
         None => "—".to_string(),
     };
-    let content = html! {
+    let left = html! {
         div class="page-head" {
             div {
                 h1 { (lang.t("stats_title")) }
@@ -1275,7 +1513,13 @@ pub fn stats_page(lang: Lang, next: &str, flash: Option<&str>, stats: &GlobalSta
                 }
             }
         }
-
+        section class="typed-note" {
+            h3 { (lang.t("book_ledger")) }
+            p { (lang.t("stats_subtitle")) }
+        }
+    };
+    let right = html! {
+        div class="margin-label" { (lang.t("stats_last_14_days")) }
         section class="panel chart-panel" {
             div class="panel-head" {
                 h2 { (lang.t("stats_last_14_days")) }
@@ -1345,7 +1589,8 @@ pub fn stats_page(lang: Lang, next: &str, flash: Option<&str>, stats: &GlobalSta
             }
         }
     };
-    layout(lang, lang.t("stats_title"), "stats", next, flash, content)
+    layout(lang, lang.t("stats_title"), "stats", next, flash,
+        BookSpread::spread(lang.t("stats_title"), ("11", "12"), left, right))
 }
 
 
@@ -1401,7 +1646,7 @@ pub fn storage_page(lang: Lang, next: &str, flash: Option<&str>, data: &StorageD
         plural(lang, data.media_count, "word_file", "word_files"),
         human_bytes(data.media_bytes)
     );
-    let content = html! {
+    let left = html! {
         div class="page-head" {
             div {
                 h1 { (lang.t("storage_title")) }
@@ -1464,7 +1709,9 @@ pub fn storage_page(lang: Lang, next: &str, flash: Option<&str>, data: &StorageD
                 }
             }
         }
-
+    };
+    let right = html! {
+        div class="margin-label" { (lang.t("storage_backups_title")) }
         section class="panel storage-backups-panel" {
             div class="panel-head" {
                 div {
@@ -1534,5 +1781,6 @@ pub fn storage_page(lang: Lang, next: &str, flash: Option<&str>, data: &StorageD
             }
         }
     };
-    layout(lang, lang.t("storage_title"), "storage", next, flash, content)
+    layout(lang, lang.t("storage_title"), "storage", next, flash,
+        BookSpread::spread(lang.t("storage_title"), ("13", "14"), left, right))
 }

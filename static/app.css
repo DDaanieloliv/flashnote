@@ -3200,3 +3200,554 @@ input[type="file"] {
     margin-top: 6px;
   }
 }
+
+/* =========================================================================
+   Open-book composition
+   The whole program is bound as one volume: every screen is a two-page
+   spread (verso + recto) with a center gutter, stacked leaf edges, running
+   heads, typed folios and an optional fold-out plate. The monochrome palette,
+   typed monospace brand/caret and ruled-paper inputs are preserved.
+   ========================================================================= */
+
+:root {
+  --desk-bg: #ececec;
+  --desk-rule: rgba(31, 31, 31, 0.045);
+  --book-edge: #c7c7c7;
+  --book-edge-2: #e0e0df;
+  --page-shadow: rgba(31, 31, 31, 0.16);
+  --gutter-shadow: rgba(31, 31, 31, 0.16);
+  --page-rule: rgba(31, 31, 31, 0.032);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --desk-bg: #1f1f1f;
+    --desk-rule: rgba(236, 236, 236, 0.04);
+    --book-edge: #4d4d4d;
+    --book-edge-2: #303030;
+    --page-shadow: rgba(0, 0, 0, 0.55);
+    --gutter-shadow: rgba(0, 0, 0, 0.55);
+    --page-rule: rgba(236, 236, 236, 0.035);
+  }
+}
+
+body {
+  background-color: var(--desk-bg);
+  background-image: linear-gradient(90deg, var(--desk-rule) 1px, transparent 1px),
+    linear-gradient(var(--desk-rule) 1px, transparent 1px);
+  background-size: 24px 24px;
+  background-attachment: fixed;
+}
+
+/* Binding headband and typed chapter index */
+
+.topbar {
+  border-bottom: 2px solid var(--ink);
+}
+
+.topbar::before {
+  content: "";
+  display: block;
+  height: 4px;
+  background: repeating-linear-gradient(90deg, var(--ink) 0 14px, var(--line-strong) 14px 18px);
+  opacity: 0.65;
+}
+
+.topbar-inner {
+  max-width: 1320px;
+}
+
+.main-nav {
+  counter-reset: chapter;
+  gap: 6px;
+}
+
+.nav-link {
+  font-size: 0.78rem;
+  letter-spacing: -0.01em;
+}
+
+.nav-link::before {
+  counter-increment: chapter;
+  content: "0" counter(chapter) " / ";
+  color: var(--muted);
+}
+
+.nav-link.is-active {
+  background: var(--ink);
+  color: var(--bg);
+  border-bottom-color: transparent;
+}
+
+.nav-link.is-active::before {
+  color: var(--line);
+}
+
+/* The open volume */
+
+.page {
+  max-width: 1320px;
+  padding: 28px 20px 38px;
+}
+
+.book {
+  position: relative;
+  margin: 0 auto;
+  padding: 0 12px;
+  filter: drop-shadow(0 18px 26px var(--page-shadow));
+}
+
+.book.is-single-leaf {
+  max-width: 760px;
+}
+
+.book-leaf-edge {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  width: 12px;
+  background: repeating-linear-gradient(to bottom, var(--book-edge) 0 1px, var(--book-edge-2) 1px 4px);
+  border: 1px solid var(--line);
+  z-index: 0;
+}
+
+.book-leaf-edge-left {
+  left: 0;
+  border-radius: 4px 0 0 4px;
+  border-right: none;
+}
+
+.book-leaf-edge-right {
+  right: 0;
+  border-radius: 0 4px 4px 0;
+  border-left: none;
+}
+
+.book-spread {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 3px var(--bg);
+}
+
+.book-spread.is-single {
+  grid-template-columns: 1fr;
+}
+
+.book-spine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 20px;
+  transform: translateX(-50%);
+  pointer-events: none;
+  z-index: 3;
+  background: linear-gradient(90deg, transparent, var(--gutter-shadow) 50%, transparent);
+}
+
+.book-page,
+.book-plate {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 720px;
+  padding: 20px 34px 24px;
+  background-color: var(--surface);
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 31px,
+    var(--page-rule) 31px,
+    var(--page-rule) 32px
+  );
+  background-attachment: local;
+}
+
+.book-page.is-verso {
+  border-radius: 3px 0 0 3px;
+  padding-left: 38px;
+  padding-right: 48px;
+  border-right: 1px solid var(--line);
+  box-shadow: inset -26px 0 28px -26px var(--gutter-shadow);
+}
+
+.book-page.is-recto {
+  border-radius: 0 3px 3px 0;
+  padding-left: 48px;
+  padding-right: 38px;
+  box-shadow: inset 26px 0 28px -26px var(--gutter-shadow);
+}
+
+.book-page.is-single-page {
+  min-height: 460px;
+  border-radius: 3px;
+  padding: 24px 48px;
+  box-shadow: none;
+  border-right: none;
+}
+
+.book-plate {
+  grid-column: 1 / -1;
+  min-height: auto;
+  padding: 20px 48px 26px;
+  background-color: var(--surface-2);
+  border-top: 1px solid var(--line-strong);
+}
+
+.page-running-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 10px;
+  margin-bottom: 22px;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.running-title {
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  text-transform: none;
+  color: var(--ink-2);
+}
+
+.running-chapter {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.running-rule {
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.page-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.page-body > :last-child {
+  margin-bottom: 0;
+}
+
+.page-folio {
+  margin-top: auto;
+  padding-top: 20px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.16em;
+  color: var(--muted);
+}
+
+/* Ink directly on paper: flat sections, typed margins */
+
+.margin-label {
+  margin: 0 0 12px;
+  padding-left: 12px;
+  border-left: 2px solid var(--line-strong);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.typed-note {
+  margin-top: 18px;
+  padding: 14px 16px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 3px;
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+
+.typed-note h3 {
+  margin: 0 0 6px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.typed-note p {
+  margin: 0 0 6px;
+}
+
+.typed-note p:last-child {
+  margin: 0;
+}
+
+.guide-list p + p {
+  margin-top: 8px;
+}
+
+.page-head h1,
+.deck-hero-text h1 {
+  font-size: clamp(1.35rem, 2.2vw, 1.7rem);
+  letter-spacing: -0.05em;
+}
+
+.page-head {
+  margin-bottom: 18px;
+}
+
+.crumb {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+}
+
+.book-page .panel,
+.book-plate .panel {
+  padding: 16px 0;
+  margin-bottom: 18px;
+  background: transparent;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.book-page .panel:first-child,
+.book-plate .panel:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.book-page .card,
+.book-plate .card {
+  background: transparent;
+  border-radius: 3px;
+  box-shadow: none;
+}
+
+.book-page .deck-grid,
+.book-page .type-grid {
+  grid-template-columns: 1fr;
+}
+
+.book-page .stat-cards {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.book-page .stat-card {
+  padding: 12px 14px;
+}
+
+.book-page .stat-card-num {
+  font-size: 1.25rem;
+}
+
+.book-page .storage-grid,
+.book-page .btn-row {
+  grid-template-columns: 1fr;
+}
+
+.book-page .storage-facts dd {
+  overflow-wrap: anywhere;
+}
+
+.book-page .alert {
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+}
+
+/* Review as facing pages: question on verso, answer on recto */
+
+.book-leaf-card {
+  max-width: none;
+  margin: 0;
+  padding: 14px 0 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
+
+.card-text {
+  font-family: var(--font-mono);
+  font-size: clamp(1.05rem, 1.8vw, 1.35rem);
+  font-weight: 600;
+  line-height: 1.75;
+  letter-spacing: -0.02em;
+}
+
+.review-top {
+  margin-bottom: 14px;
+}
+
+.review-top .crumb {
+  margin-bottom: 8px;
+}
+
+.review-reveal,
+.rating-form {
+  border-top: 1px dashed var(--line-strong);
+}
+
+.rating-form {
+  margin-top: 22px;
+  padding-top: 18px;
+}
+
+.rate-btn {
+  border-radius: 3px;
+}
+
+.book-unturned {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 420px;
+  margin-top: 14px;
+  padding: 24px;
+  text-align: center;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  border: 1px dashed var(--line-strong);
+  border-radius: 3px;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 31px,
+    var(--page-rule) 31px,
+    var(--page-rule) 32px
+  );
+}
+
+.book-unturned:hover,
+.book-unturned:focus-visible {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+
+.book-unturned-icon {
+  font-size: 1.5rem;
+}
+
+.book-unturned-text {
+  font-size: 0.92rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* Colophon */
+
+.site-footer {
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 6px 24px 32px;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.04em;
+}
+
+.site-footer p::before {
+  content: "§  ";
+  color: var(--line-strong);
+}
+
+/* Narrow screens: the leaves stack into successive pages */
+
+@media (max-width: 980px) {
+  .book,
+  .book.is-single-leaf {
+    padding: 0 8px;
+  }
+
+  .book-spread {
+    grid-template-columns: 1fr;
+  }
+
+  .book-spine,
+  .book-leaf-edge {
+    display: none;
+  }
+
+  .book-page.is-verso,
+  .book-page.is-recto,
+  .book-page.is-single-page,
+  .book-plate {
+    min-height: auto;
+    border-radius: 0;
+    border-right: none;
+    box-shadow: none;
+    padding: 20px 28px 22px;
+  }
+
+  .book-page.is-verso {
+    border-radius: 3px 3px 0 0;
+    border-bottom: 1px solid var(--line-strong);
+  }
+
+  .book-page.is-recto {
+    border-radius: 0 0 3px 3px;
+  }
+
+  .book-spread.is-single .book-page.is-verso {
+    border-radius: 3px;
+    border-bottom: none;
+  }
+
+  .book-plate {
+    border-radius: 0 0 3px 3px;
+  }
+
+  .page-folio {
+    padding-top: 14px;
+  }
+}
+
+@media (max-width: 640px) {
+  .page {
+    padding: 16px 10px 28px;
+  }
+
+  .book-page.is-verso,
+  .book-page.is-recto,
+  .book-page.is-single-page,
+  .book-plate {
+    padding: 16px 18px 20px;
+  }
+
+  .page-running-head {
+    margin-bottom: 16px;
+  }
+
+  .book-unturned {
+    min-height: 220px;
+  }
+}
+
+/* Keep wide charts inside the page margins on narrow screens */
+
+.book-page .chart-panel {
+  overflow-x: auto;
+}
+
+.book-page .bar-chart {
+  min-width: 480px;
+}
