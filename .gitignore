@@ -1,0 +1,11 @@
+# Gerado pelo Cargo – arquivos compilados e executáveis
+target/
+
+# Backups gerados pelo rustfmt
+**/*.rs.bk
+
+# Símbolos de debug (MSVC)
+*.pdb
+
+# Descomente apenas para bibliotecas:
+# Cargo.lock   

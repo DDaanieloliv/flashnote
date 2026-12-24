@@ -1,0 +1,1538 @@
+//! Maud templates for every page.
+
+use chrono::{Datelike, Local, TimeZone};
+use maud::{html, Html, DOCTYPE};
+
+use crate::db::GlobalStats;
+use crate::fsrs::Rating;
+use crate::i18n::{format_duration, plural, Lang};
+use crate::models::{
+    Deck, DeckCounts, Media, Note, NoteContent, NoteListItem, NoteType, OcclusionMode, Shape,
+    ShapeKind,
+};
+use crate::storage::BackupInfo;
+
+// ---------------------------------------------------------------------------
+// Shared view models
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct ImageView {
+    pub url: String,
+}
+
+pub enum ReviewContent {
+    Basic {
+        front: String,
+        back: String,
+    },
+    ImageQa {
+        question: String,
+        question_image: Option<ImageView>,
+        answer: String,
+        answer_image: Option<ImageView>,
+    },
+    Occlusion {
+        header: String,
+        extra: String,
+        image: ImageView,
+        shapes: Vec<Shape>,
+        mode: OcclusionMode,
+        active_id: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct DeckFormValues {
+    pub name: String,
+    pub description: String,
+    pub desired_retention: String,
+    pub new_per_day: String,
+    pub max_reviews_per_day: String,
+    pub learning_steps: String,
+    pub relearning_steps: String,
+}
+
+impl DeckFormValues {
+    pub fn from_deck(d: &Deck) -> Self {
+        Self {
+            name: d.name.clone(),
+            description: d.description.clone(),
+            desired_retention: format!("{:.2}", d.desired_retention),
+            new_per_day: d.new_per_day.to_string(),
+            max_reviews_per_day: d.max_reviews_per_day.to_string(),
+            learning_steps: d.learning_steps.clone(),
+            relearning_steps: d.relearning_steps.clone(),
+        }
+    }
+}
+
+pub struct DeckDetailData {
+    pub deck: Deck,
+    pub counts: DeckCounts,
+    pub notes: Vec<NoteListItem>,
+    pub query: String,
+    pub note_total: i64,
+    pub settings_open: bool,
+    pub settings_error: Option<String>,
+    pub settings: DeckFormValues,
+    pub now: i64,
+}
+
+pub struct ChooseTypeData {
+    pub deck: Deck,
+}
+
+pub enum NoteEditorKind {
+    Basic {
+        front: String,
+        back: String,
+    },
+    ImageQa {
+        question: String,
+        question_image: Option<Media>,
+        answer: String,
+        answer_image: Option<Media>,
+    },
+    Occlusion {
+        image: Option<Media>,
+        mode: OcclusionMode,
+        header: String,
+        extra: String,
+        shapes: Vec<Shape>,
+    },
+}
+
+pub struct NoteEditorData {
+    pub deck_id: i64,
+    pub deck_name: String,
+    pub note_id: Option<i64>,
+    pub note_type: NoteType,
+    pub kind: NoteEditorKind,
+    pub tags: String,
+    pub error: Option<String>,
+}
+
+pub struct ReviewData {
+    pub card_id: i64,
+    pub deck_id: i64,
+    pub deck_name: String,
+    pub content: ReviewContent,
+    pub show_answer: bool,
+    pub previews: Vec<(Rating, String)>,
+    pub counts: DeckCounts,
+    pub can_undo: bool,
+}
+
+pub struct DoneData {
+    pub deck_id: i64,
+    pub deck_name: String,
+    pub can_undo: bool,
+    pub next_due: Option<i64>,
+    pub now: i64,
+    pub limit_new: bool,
+    pub limit_reviews: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+fn enc(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    let clean: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() <= max {
+        clean
+    } else {
+        let mut t: String = clean.chars().take(max).collect();
+        t.push('…');
+        t
+    }
+}
+
+/// Relative due label ("Due now", "Due in 3 d", "Learning · due in 10 min").
+pub fn due_label(lang: Lang, due: i64, now: i64, has_learning: bool) -> String {
+    if due <= now {
+        if has_learning {
+            lang.t("card_state_learning_now").to_string()
+        } else {
+            lang.t("card_state_due_now").to_string()
+        }
+    } else {
+        let d = format_duration(lang, due - now);
+        if has_learning {
+            format!("{} {}", lang.t("card_state_learning_in"), d)
+        } else {
+            format!("{} {}", lang.t("card_state_due_in"), d)
+        }
+    }
+}
+
+fn note_due_text(lang: Lang, item: &NoteListItem, now: i64) -> String {
+    match item.next_due {
+        Some(due) => due_label(lang, due, now, item.has_learning),
+        None if item.has_new => lang.t("card_state_new").to_string(),
+        None => "—".to_string(),
+    }
+}
+
+fn note_preview(note: &Note, lang: Lang) -> (String, String) {
+    match note.content() {
+        Some(NoteContent::Basic(f)) => (truncate(&f.front, 140), truncate(&f.back, 100)),
+        Some(NoteContent::ImageQa(f)) => {
+            let q = if f.question.trim().is_empty() {
+                lang.t("field_question_image").to_string()
+            } else {
+                truncate(&f.question, 140)
+            };
+            let a = if f.answer.trim().is_empty() {
+                if f.answer_image.is_some() {
+                    lang.t("field_answer_image").to_string()
+                } else {
+                    String::new()
+                }
+            } else {
+                truncate(&f.answer, 100)
+            };
+            (q, a)
+        }
+        Some(NoteContent::Occlusion(f)) => {
+            let n = plural(lang, f.shapes.len() as i64, "word_shape", "word_shapes");
+            let q = if f.header.trim().is_empty() {
+                format!("{} · {}", lang.t(f.mode.title_key()), n)
+            } else {
+                truncate(&f.header, 140)
+            };
+            (q, truncate(&f.extra, 100))
+        }
+        None => (note.note_type.as_str().to_string(), String::new()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Layout
+// ---------------------------------------------------------------------------
+
+pub fn layout(
+    lang: Lang,
+    title: &str,
+    active: &str,
+    next: &str,
+    flash: Option<&str>,
+    content: Html,
+) -> Html {
+    let next_enc = enc(next);
+    let flash_msg = flash.and_then(|code| lang.flash(code));
+    html! {
+        (DOCTYPE)
+        html lang=(lang.code()) {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                title { (title) " · FlashNote" }
+                link rel="stylesheet" href="/static/app.css";
+                link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231f1f1f'/%3E%3Cpath d='M8 9h16M8 16h16M8 23h10' stroke='%23ececec' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E";
+                script { (Html::from_already_escaped(format!("window.FN_I18N = {};", js_i18n(lang)))) }
+                script src="/static/app.js" defer {}
+            }
+            body {
+                header class="topbar" {
+                    div class="topbar-inner" {
+                        a class="brand" href="/decks" aria-label="FlashNote" {
+                            span class="brand-mark" aria-hidden="true" {
+                                svg viewBox="0 0 32 32" width="20" height="20" {
+                                    path d="M7 8h18M7 16h18M7 24h12" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round" {}
+                                }
+                            }
+                            span class="brand-name" { "FlashNote" }
+                            span class="brand-caret" aria-hidden="true" { "_" }
+                        }
+                        nav class="main-nav" aria-label="Main" {
+                            a href="/decks" class=(if active == "decks" { "nav-link is-active" } else { "nav-link" }) { (lang.t("nav_decks")) }
+                            a href="/stats" class=(if active == "stats" { "nav-link is-active" } else { "nav-link" }) { (lang.t("nav_stats")) }
+                            a href="/storage" class=(if active == "storage" { "nav-link is-active" } else { "nav-link" }) { (lang.t("nav_storage")) }
+                        }
+                        div class="lang-switch" aria-label=(lang.t("lang_label")) {
+                            a href=(format!("/lang/en?next={}", next_enc)) class=(if lang == Lang::En { "lang-link is-active" } else { "lang-link" }) lang="en" { "EN" }
+                            span class="lang-sep" { "/" }
+                            a href=(format!("/lang/pt?next={}", next_enc)) class=(if lang == Lang::Pt { "lang-link is-active" } else { "lang-link" }) lang="pt-BR" { "PT" }
+                        }
+                    }
+                }
+                main class="page" {
+                    @if let Some(msg) = flash_msg {
+                        div class="alert alert-success" role="status" { (msg) }
+                    }
+                    (content)
+                }
+                footer class="site-footer" {
+                    p { (lang.t("footer_line")) }
+                }
+            }
+        }
+    }
+}
+
+pub fn error_page(lang: Lang, next: &str, title: &str, message: &str) -> Html {
+    let content = html! {
+        section class="error-page card" {
+            div class="error-code" { "!" }
+            h1 { (title) }
+            p class="sub" { (message) }
+            a class="btn btn-primary" href="/decks" { (lang.t("go_home")) }
+        }
+    };
+    layout(lang, title, "", next, None, content)
+}
+
+// ---------------------------------------------------------------------------
+// Icons
+// ---------------------------------------------------------------------------
+
+fn icon_cards() -> Html {
+    html! {
+        svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" {
+            rect x="7" y="3" width="12" height="15" rx="2" transform="rotate(8 13 10)" {}
+            rect x="4" y="6" width="12" height="15" rx="2" {}
+        }
+    }
+}
+
+fn icon_image() -> Html {
+    html! {
+        svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" {
+            rect x="3" y="4" width="18" height="16" rx="2" {}
+            circle cx="8.5" cy="9.5" r="1.5" {}
+            path d="M21 15l-5-5L5 20" {}
+        }
+    }
+}
+
+fn icon_occlusion() -> Html {
+    html! {
+        svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" {
+            rect x="3" y="4" width="18" height="16" rx="2" {}
+            rect x="6" y="8" width="6" height="5" rx="1" fill="currentColor" stroke="none" {}
+            path d="M13 16l3-3 4 4" {}
+        }
+    }
+}
+
+fn type_icon(ty: NoteType) -> Html {
+    match ty {
+        NoteType::Basic => icon_cards(),
+        NoteType::BasicReversed => html! {
+            svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" {
+                path d="M4 8h14M14 4l4 4-4 4M20 16H6M10 12l-4 4 4 4" {}
+            }
+        },
+        NoteType::ImageQa => icon_image(),
+        NoteType::ImageOcclusion => icon_occlusion(),
+    }
+}
+
+fn tool_icon(name: &str) -> Html {
+    match name {
+        "select" => html! {
+            svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" {
+                path d="M5 3l14 8-6 2-2 6z" {}
+            }
+        },
+        "rect" => html! {
+            svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true" {
+                rect x="4" y="6" width="16" height="12" rx="1.5" {}
+            }
+        },
+        "ellipse" => html! {
+            svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true" {
+                ellipse cx="12" cy="12" rx="8" ry="6" {}
+            }
+        },
+        "polygon" => html! {
+            svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true" {
+                polygon points="12 3 21 9 18 19 6 19 3 9" {}
+            }
+        },
+        "undo" => html! {
+            svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" {
+                path d="M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3" {}
+            }
+        },
+        "trash" => html! {
+            svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" {
+                path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" {}
+            }
+        },
+        _ => html! {
+            svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" {
+                path d="M5 5l14 14M19 5L5 19" {}
+            }
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Occlusion SVG
+// ---------------------------------------------------------------------------
+
+fn coord(v: f64) -> String {
+    let n = (v.clamp(0.0, 1.0) * 1000.0).round();
+    format!("{:.0}", n)
+}
+
+fn shape_element(shape: &Shape, class: &str) -> Html {
+    match shape.kind {
+        ShapeKind::Rect => {
+            let (x, y, w, h) = (shape.x.unwrap_or(0.0), shape.y.unwrap_or(0.0), shape.w.unwrap_or(0.0), shape.h.unwrap_or(0.0));
+            html! { rect class=(class) x=(coord(x)) y=(coord(y)) width=(coord(w)) height=(coord(h)) vector-effect="non-scaling-stroke" {} }
+        }
+        ShapeKind::Ellipse => {
+            let (x, y, w, h) = (shape.x.unwrap_or(0.0), shape.y.unwrap_or(0.0), shape.w.unwrap_or(0.0), shape.h.unwrap_or(0.0));
+            html! {
+                ellipse class=(class)
+                    cx=(coord(x + w / 2.0)) cy=(coord(y + h / 2.0))
+                    rx=(coord(w / 2.0)) ry=(coord(h / 2.0))
+                    vector-effect="non-scaling-stroke" {}
+            }
+        }
+        ShapeKind::Polygon => {
+            let pts = shape
+                .points
+                .as_ref()
+                .map(|pts| {
+                    pts.iter()
+                        .map(|p| format!("{},{}", coord(p[0]), coord(p[1])))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default();
+            html! { polygon class=(class) points=(pts) vector-effect="non-scaling-stroke" {} }
+        }
+    }
+}
+
+/// Review SVG overlay. `revealed = false` hides regions; `true` shows outlines only.
+pub fn occlusion_svg(
+    shapes: &[Shape],
+    mode: OcclusionMode,
+    active_id: Option<&str>,
+    revealed: bool,
+) -> Html {
+    html! {
+        svg class=(if revealed { "occl-svg is-revealed" } else { "occl-svg is-hidden" })
+            viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true" {
+            @for shape in shapes {
+                @let is_active = active_id == Some(shape.id.as_str());
+                @if !revealed {
+                    @match mode {
+                        OcclusionMode::HideAllGuessOne => {
+                            @if is_active {
+                                (shape_element(shape, "occl-shape occl-mask is-active"))
+                            } @else {
+                                (shape_element(shape, "occl-shape occl-mask"))
+                            }
+                        }
+                        OcclusionMode::HideOneGuessOne => {
+                            @if is_active {
+                                (shape_element(shape, "occl-shape occl-mask is-active"))
+                            }
+                        }
+                        OcclusionMode::HideAllRevealAll => {
+                            (shape_element(shape, "occl-shape occl-mask"))
+                        }
+                    }
+                } @else {
+                    @match mode {
+                        OcclusionMode::HideAllGuessOne => {
+                            @if is_active {
+                                (shape_element(shape, "occl-shape occl-outline is-active"))
+                            } @else {
+                                (shape_element(shape, "occl-shape occl-outline is-muted"))
+                            }
+                        }
+                        OcclusionMode::HideOneGuessOne => {
+                            @if is_active {
+                                (shape_element(shape, "occl-shape occl-outline is-active"))
+                            }
+                        }
+                        OcclusionMode::HideAllRevealAll => {
+                            (shape_element(shape, "occl-shape occl-outline"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Decks list
+// ---------------------------------------------------------------------------
+
+pub fn decks_page(
+    lang: Lang,
+    next: &str,
+    flash: Option<&str>,
+    decks: &[(Deck, DeckCounts)],
+    form_name: &str,
+    form_description: &str,
+    error: Option<&str>,
+) -> Html {
+    let content = html! {
+        div class="page-head" {
+            div {
+                h1 { (lang.t("decks_title")) }
+                p class="sub" { (lang.t("decks_subtitle")) }
+            }
+        }
+        @if let Some(err) = error {
+            div class="alert alert-error" role="alert" { (err) }
+        }
+        @if decks.is_empty() {
+            section class="empty-state card" {
+                div class="empty-icon" { (icon_cards()) }
+                h2 { (lang.t("no_decks_title")) }
+                p { (lang.t("no_decks_body")) }
+            }
+        } @else {
+            div class="deck-grid" {
+                @for (deck, counts) in decks {
+                    article class="deck-card card" {
+                        div class="deck-card-head" {
+                            h3 { a href=(format!("/decks/{}", deck.id)) { (deck.name) } }
+                            @if counts.total > 0 && counts.due_now() == 0 {
+                                span class="pill pill-calm" { (lang.t("all_caught_up")) }
+                            }
+                        }
+                        @if !deck.description.is_empty() {
+                            p class="deck-desc" { (truncate(&deck.description, 140)) }
+                        }
+                        div class="badge-row" {
+                            span class="badge badge-new" title=(lang.t("deck_due_count_hint")) {
+                                span class="badge-dot" {} (lang.t("badge_new")) strong { (counts.new_available) }
+                            }
+                            span class="badge badge-learning" title=(lang.t("deck_due_count_hint")) {
+                                span class="badge-dot" {} (lang.t("badge_learning")) strong { (counts.learning_due) }
+                            }
+                            span class="badge badge-due" title=(lang.t("deck_due_count_hint")) {
+                                span class="badge-dot" {} (lang.t("badge_due")) strong { (counts.review_due) }
+                            }
+                        }
+                        div class="deck-card-foot" {
+                            a class="btn btn-primary btn-sm" href=(format!("/decks/{}/review", deck.id)) { (lang.t("study")) }
+                            a class="btn btn-ghost btn-sm" href=(format!("/decks/{}", deck.id)) { (lang.t("open_deck")) }
+                            span class="deck-total" { (plural(lang, counts.total, "word_card", "word_cards")) }
+                        }
+                    }
+                }
+            }
+        }
+        section class="panel new-deck-panel" id="new-deck" {
+            div class="panel-head" {
+                h2 { (lang.t("new_deck")) }
+            }
+            form method="post" action="/decks" class="form-grid" {
+                div class="field" {
+                    label for="deck-name" { (lang.t("deck_name")) }
+                    input id="deck-name" name="name" type="text" value=(form_name) placeholder=(lang.t("deck_name_placeholder")) maxlength="120" required autocomplete="off";
+                }
+                div class="field" {
+                    label for="deck-description" { (lang.t("deck_description")) }
+                    textarea id="deck-description" name="description" rows="2" placeholder=(lang.t("deck_description_placeholder")) maxlength="2000" { (form_description) }
+                }
+                div class="form-actions" {
+                    button class="btn btn-primary" type="submit" { (lang.t("create_deck")) }
+                }
+            }
+        }
+    };
+    layout(lang, lang.t("decks_title"), "decks", next, flash, content)
+}
+
+// ---------------------------------------------------------------------------
+// Deck detail
+// ---------------------------------------------------------------------------
+
+fn note_row(lang: Lang, item: &NoteListItem, now: i64) -> Html {
+    let note = &item.note;
+    let (primary, secondary) = note_preview(note, lang);
+    let tags = note.tag_list();
+    let due_text = note_due_text(lang, item, now);
+    html! {
+        li class="note-row" {
+            div class="note-main" {
+                div class="note-top" {
+                    span class="type-chip" { (note.note_type_title(lang)) }
+                    span class="note-meta" {
+                        (plural(lang, item.card_count, "word_card", "word_cards"))
+                        " · " (lang.t("next_due_label")) ": " (due_text)
+                    }
+                }
+                p class="note-primary" { (primary) }
+                @if !secondary.is_empty() {
+                    p class="note-secondary" { (secondary) }
+                }
+                @if !tags.is_empty() {
+                    div class="tag-row" {
+                        @for tag in &tags {
+                            span class="tag" { "#" (tag) }
+                        }
+                    }
+                }
+            }
+            div class="note-actions" {
+                a class="btn btn-ghost btn-sm" href=(format!("/notes/{}/edit", note.id)) { (lang.t("edit_note")) }
+                form method="post" action=(format!("/notes/{}/delete", note.id)) data-confirm=(lang.t("confirm_delete_note")) {
+                    button class="btn btn-danger-ghost btn-sm" type="submit" { (lang.t("delete")) }
+                }
+            }
+        }
+    }
+}
+
+impl Note {
+    fn note_type_title(&self, lang: Lang) -> &'static str {
+        lang.t(self.note_type.title_key())
+    }
+}
+
+pub fn deck_detail_page(
+    lang: Lang,
+    next: &str,
+    flash: Option<&str>,
+    data: &DeckDetailData,
+) -> Html {
+    let deck = &data.deck;
+    let counts = &data.counts;
+    let q = data.query.trim();
+    let settings = &data.settings;
+    let content = html! {
+        a class="crumb" href="/decks" { "← " (lang.t("nav_decks")) }
+        section class="deck-hero card" {
+            div class="deck-hero-main" {
+                div class="deck-hero-text" {
+                    h1 { (deck.name) }
+                    @if !deck.description.is_empty() {
+                        p class="sub" { (deck.description) }
+                    }
+                }
+                div class="deck-actions" {
+                    a class="btn btn-primary" href=(format!("/decks/{}/review", deck.id)) {
+                        (icon_review()) (lang.t("study_now"))
+                    }
+                    a class="btn btn-outline" href=(format!("/decks/{}/notes/new", deck.id)) { "+ " (lang.t("add_note")) }
+                }
+            }
+            div class="stat-strip" {
+                div class="stat stat-new" { span class="stat-num" { (counts.new_available) } span class="stat-label" { (lang.t("badge_new")) } }
+                div class="stat stat-learning" { span class="stat-num" { (counts.learning_due) } span class="stat-label" { (lang.t("badge_learning")) } }
+                div class="stat stat-due" { span class="stat-num" { (counts.review_due) } span class="stat-label" { (lang.t("badge_due")) } }
+                div class="stat" { span class="stat-num" { (counts.total) } span class="stat-label" { (lang.t("badge_total")) } }
+            }
+        }
+
+        section class="panel notes-panel" id="notes" {
+            div class="panel-head" {
+                h2 { (lang.t("notes_section")) }
+                span class="count-pill" { (data.note_total) }
+            }
+            form class="search-bar" method="get" action=(format!("/decks/{}", deck.id)) {
+                input type="search" name="q" value=(q) placeholder=(lang.t("search_notes_placeholder")) aria-label=(lang.t("search_notes_placeholder"));
+                button class="btn btn-outline btn-sm" type="submit" { (lang.t("search")) }
+                @if !q.is_empty() {
+                    a class="btn btn-ghost btn-sm" href=(format!("/decks/{}", deck.id)) { (lang.t("cancel")) }
+                }
+            }
+            @if data.notes.is_empty() {
+                @if data.note_total == 0 {
+                    div class="empty-state small" {
+                        h3 { (lang.t("no_notes_title")) }
+                        p { (lang.t("no_notes_body")) }
+                        a class="btn btn-primary btn-sm" href=(format!("/decks/{}/notes/new", deck.id)) { "+ " (lang.t("add_note")) }
+                    }
+                } @else {
+                    div class="empty-state small" { p { (lang.t("no_search_results")) } }
+                }
+            } @else {
+                ul class="note-list" {
+                    @for item in &data.notes {
+                        (note_row(lang, item, data.now))
+                    }
+                }
+            }
+        }
+
+        details class="panel settings-panel" id="settings" open[data.settings_open] {
+            summary {
+                span class="settings-summary-title" { (lang.t("deck_settings")) }
+                span class="settings-chevron" aria-hidden="true" { "⌄" }
+            }
+            div class="details-body" {
+                @if let Some(err) = &data.settings_error {
+                    div class="alert alert-error" role="alert" { (err) }
+                }
+                form method="post" action=(format!("/decks/{}/edit", deck.id)) class="form-grid" {
+                    div class="form-row two-col" {
+                        div class="field" {
+                            label for="set-name" { (lang.t("setting_name")) }
+                            input id="set-name" name="name" type="text" value=(settings.name) maxlength="120" required;
+                        }
+                        div class="field" {
+                            label for="set-desc" { (lang.t("setting_description")) }
+                            input id="set-desc" name="description" type="text" value=(settings.description) maxlength="2000";
+                        }
+                    }
+                    fieldset class="fieldset" {
+                        legend { (lang.t("fsrs_section")) }
+                        div class="form-row three-col" {
+                            div class="field" {
+                                label for="set-retention" { (lang.t("setting_retention")) }
+                                input id="set-retention" name="desired_retention" type="number" min="0.70" max="0.99" step="0.01" value=(settings.desired_retention) required;
+                                p class="help" { (lang.t("setting_retention_help")) }
+                            }
+                            div class="field" {
+                                label for="set-new" { (lang.t("setting_new_per_day")) }
+                                input id="set-new" name="new_per_day" type="number" min="0" max="9999" value=(settings.new_per_day) required;
+                            }
+                            div class="field" {
+                                label for="set-reviews" { (lang.t("setting_reviews_per_day")) }
+                                input id="set-reviews" name="max_reviews_per_day" type="number" min="0" max="99999" value=(settings.max_reviews_per_day) required;
+                            }
+                        }
+                        div class="form-row two-col" {
+                            div class="field" {
+                                label for="set-learning" { (lang.t("setting_learning_steps")) }
+                                input id="set-learning" name="learning_steps" type="text" value=(settings.learning_steps) required pattern="[0-9]+( *, *[0-9]+)*";
+                                p class="help" { (lang.t("setting_learning_steps_help")) }
+                            }
+                            div class="field" {
+                                label for="set-relearning" { (lang.t("setting_relearning_steps")) }
+                                input id="set-relearning" name="relearning_steps" type="text" value=(settings.relearning_steps) required pattern="[0-9]+( *, *[0-9]+)*";
+                                p class="help" { (lang.t("setting_relearning_steps_help")) }
+                            }
+                        }
+                    }
+                    div class="form-actions" {
+                        button class="btn btn-primary" type="submit" { (lang.t("save_settings")) }
+                    }
+                }
+                div class="danger-zone" {
+                    h3 { (lang.t("danger_zone")) }
+                    form method="post" action=(format!("/decks/{}/delete", deck.id)) data-confirm=(lang.t("confirm_delete_deck")) {
+                        button class="btn btn-danger" type="submit" { (lang.t("delete_deck")) }
+                    }
+                }
+            }
+        }
+    };
+    layout(lang, &deck.name, "decks", next, flash, content)
+}
+
+fn icon_review() -> Html {
+    html! {
+        svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" {
+            path d="M8 5l11 7-11 7z" {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Choose note type
+// ---------------------------------------------------------------------------
+
+pub fn choose_type_page(lang: Lang, next: &str, flash: Option<&str>, data: &ChooseTypeData) -> Html {
+    let deck = &data.deck;
+    let content = html! {
+        a class="crumb" href=(format!("/decks/{}", deck.id)) { "← " (deck.name) }
+        div class="page-head" {
+            div {
+                h1 { (lang.t("new_note_title")) }
+                p class="sub" { (lang.t("choose_type")) }
+            }
+        }
+        div class="type-grid" {
+            @for ty in NoteType::ALL {
+                a class="type-card card" href=(format!("/decks/{}/notes/new?type={}", deck.id, ty.as_str())) {
+                    span class="type-icon" { (type_icon(ty)) }
+                    div class="type-card-body" {
+                        h2 { (lang.t(ty.title_key())) }
+                        p { (lang.t(ty.desc_key())) }
+                    }
+                    span class="type-arrow" aria-hidden="true" { "→" }
+                }
+            }
+        }
+    };
+    layout(lang, lang.t("new_note_title"), "decks", next, flash, content)
+}
+
+// ---------------------------------------------------------------------------
+// Note editor
+// ---------------------------------------------------------------------------
+
+fn image_widget(lang: Lang, name: &str, label: &str, media: Option<&Media>) -> Html {
+    html! {
+        div class="image-field" data-image-field=(name)
+            data-label-empty=(lang.t("upload_image")) data-label-replace=(lang.t("replace_image")) {
+            span class="field-label" { (label) }
+            input type="hidden" name=(name) value=(media.map(|m| m.id.as_str()).unwrap_or("")) class="image-id-input";
+            div class="image-preview" hidden[media.is_none()] {
+                @if let Some(m) = media {
+                    img src=(m.url()) alt=(lang.t("image_alt")) {}
+                    button type="button" class="btn btn-ghost btn-xs image-remove" { (lang.t("remove_image")) }
+                } @else {
+                    img src="" alt="" {}
+                    button type="button" class="btn btn-ghost btn-xs image-remove" { (lang.t("remove_image")) }
+                }
+            }
+            div class="image-upload-row" {
+                label class="btn btn-outline btn-sm image-pick" {
+                    input type="file" class="image-file-input" accept="image/png,image/jpeg,image/webp,image/gif";
+                    span class="image-pick-label" {
+                        @if media.is_some() { (lang.t("replace_image")) } @else { (lang.t("upload_image")) }
+                    }
+                }
+                span class="upload-status" role="status" {}
+            }
+            p class="upload-error" role="alert" hidden {}
+            p class="help" { (lang.t("upload_hint")) }
+        }
+    }
+}
+
+fn occlusion_editor(lang: Lang, kind: &NoteEditorKind) -> Html {
+    let (image, mode, header, extra, shapes) = match kind {
+        NoteEditorKind::Occlusion {
+            image,
+            mode,
+            header,
+            extra,
+            shapes,
+        } => (image, *mode, header.as_str(), extra.as_str(), shapes.as_slice()),
+        _ => (
+            &None,
+            OcclusionMode::HideAllGuessOne,
+            "",
+            "",
+            &[][..],
+        ),
+    };
+    let shapes_json = serde_json::to_string(shapes).unwrap_or_else(|_| "[]".to_string());
+    html! {
+        section class="occl-editor" id="occlusion-editor" data-editor="occlusion" {
+            input type="hidden" name="image_id" id="occl-image-id" value=(image.as_ref().map(|m| m.id.as_str()).unwrap_or(""));
+            input type="hidden" name="shapes_json" id="occl-shapes-json" value=(shapes_json);
+
+            div class="occl-toolbar" {
+                div class="tool-group" role="toolbar" aria-label=(lang.t("occlusion_editor_title")) {
+                    button type="button" class="tool-btn is-active" data-tool="select" title=(lang.t("tool_select")) {
+                        (tool_icon("select")) span { (lang.t("tool_select")) }
+                    }
+                    button type="button" class="tool-btn" data-tool="rect" title=(lang.t("tool_rect")) {
+                        (tool_icon("rect")) span { (lang.t("tool_rect")) }
+                    }
+                    button type="button" class="tool-btn" data-tool="ellipse" title=(lang.t("tool_ellipse")) {
+                        (tool_icon("ellipse")) span { (lang.t("tool_ellipse")) }
+                    }
+                    button type="button" class="tool-btn" data-tool="polygon" title=(lang.t("tool_polygon")) {
+                        (tool_icon("polygon")) span { (lang.t("tool_polygon")) }
+                    }
+                }
+                div class="tool-group tool-group-right" {
+                    button type="button" class="tool-btn" data-action="undo" disabled { (tool_icon("undo")) span { (lang.t("tool_undo")) } }
+                    button type="button" class="tool-btn" data-action="delete" disabled { (tool_icon("trash")) span { (lang.t("tool_delete")) } }
+                    button type="button" class="tool-btn tool-danger" data-action="clear" disabled { (tool_icon("clear")) span { (lang.t("tool_clear")) } }
+                }
+            }
+
+            div class="occl-layout" {
+                div class="occl-main" {
+                    div class="occl-stage" id="occl-stage" data-empty=(if image.is_none() { "true" } else { "false" }) {
+                        div class="occl-canvas" id="occl-canvas" hidden[image.is_none()] {
+                            img id="occl-image" class="occl-image" src=(image.as_ref().map(|m| m.url()).unwrap_or_default())
+                                alt=(lang.t("image_alt")) draggable="false" {}
+                            svg id="occl-svg" class="occl-svg occl-editor-svg" viewBox="0 0 1000 1000"
+                                preserveAspectRatio="none" data-tool="select" {}
+                        }
+                        div class="occl-empty" id="occl-empty" hidden[image.is_some()] {
+                            div class="occl-empty-icon" { (icon_image()) }
+                            p class="occl-empty-title" { (lang.t("editor_empty")) }
+                            label class="btn btn-primary" {
+                                input type="file" id="occl-file" class="visually-hidden" accept="image/png,image/jpeg,image/webp,image/gif";
+                                span { (lang.t("upload_image")) }
+                            }
+                            p class="help" { (lang.t("drop_hint")) " · " (lang.t("upload_hint")) }
+                        }
+                        div class="occl-busy" id="occl-busy" hidden {
+                            span class="spinner" aria-hidden="true" {}
+                            span { (lang.t("uploading")) }
+                        }
+                    }
+                    p class="upload-error occl-error" id="occl-error" role="alert" hidden {}
+                    div class="occl-below" {
+                        label class="btn btn-outline btn-sm occl-replace" id="occl-replace-wrap" hidden[image.is_none()] {
+                            input type="file" id="occl-replace-file" class="visually-hidden" accept="image/png,image/jpeg,image/webp,image/gif";
+                            span { (lang.t("replace_image")) }
+                        }
+                        p class="editor-hint" id="occl-hint" { (lang.t("hint_select")) }
+                    }
+                }
+                aside class="occl-side" {
+                    div class="field" {
+                        span class="field-label" { (lang.t("occlusion_mode_label")) }
+                        div class="mode-options" {
+                            @for m in OcclusionMode::ALL {
+                                label class="mode-option" {
+                                    input type="radio" name="mode" value=(m.as_str()) checked[m == mode];
+                                    span class="mode-option-body" {
+                                        strong { (lang.t(m.title_key())) }
+                                        span class="help" { (lang.t(m.desc_key())) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    div class="field" {
+                        label for="occl-header" { (lang.t("occlusion_header")) }
+                        input id="occl-header" name="header" type="text" value=(header) placeholder=(lang.t("occlusion_header_placeholder")) maxlength="20000" autocomplete="off";
+                    }
+                    div class="field" {
+                        label for="occl-extra" { (lang.t("occlusion_extra")) }
+                        textarea id="occl-extra" name="extra" rows="3" placeholder=(lang.t("occlusion_extra_placeholder")) maxlength="20000" { (extra) }
+                    }
+                    div class="shapes-panel" {
+                        div class="shapes-head" {
+                            span { (lang.t("shapes_label")) }
+                            span class="count-pill" id="occl-shape-count" { (shapes.len()) }
+                        }
+                        ul class="shape-list" id="occl-shape-list" {}
+                        p class="help" { (lang.t("cards_generated_hint")) }
+                    }
+                }
+            }
+            p class="help occl-edit-hint" { (lang.t("edit_keeps_schedule_hint")) }
+        }
+    }
+}
+
+fn js_i18n(lang: Lang) -> String {
+    let keys = [
+        "js_uploading",
+        "js_upload_failed",
+        "js_drop_here",
+        "js_selected_shape",
+        "js_no_selection",
+        "js_confirm_clear",
+        "js_polygon_need_points",
+        "js_unsupported_image",
+        "js_image_ready",
+        "js_image_too_large",
+        "js_too_many_shapes",
+        "hint_select",
+        "hint_rect",
+        "hint_ellipse",
+        "hint_polygon",
+        "tool_rect",
+        "tool_ellipse",
+        "tool_polygon",
+        "tool_select",
+        "shapes_empty",
+    ];
+    let mut map = serde_json::Map::new();
+    for k in keys {
+        map.insert(k.to_string(), serde_json::Value::String(lang.t(k).to_string()));
+    }
+    let json = serde_json::Value::Object(map).to_string();
+    json.replace('<', "\\u003c")
+}
+
+pub fn note_editor_page(
+    lang: Lang,
+    next: &str,
+    flash: Option<&str>,
+    data: &NoteEditorData,
+) -> Html {
+    let ty = data.note_type;
+    let is_edit = data.note_id.is_some();
+    let action = match data.note_id {
+        Some(id) => format!("/notes/{id}/edit"),
+        None => format!("/decks/{}/notes/new", data.deck_id),
+    };
+    let title = if is_edit {
+        lang.t("edit_note_title")
+    } else {
+        lang.t("new_note_title")
+    };
+    let submit_label = if is_edit {
+        lang.t("save_note")
+    } else {
+        lang.t("create_note")
+    };
+    let is_occlusion = matches!(data.kind, NoteEditorKind::Occlusion { .. });
+
+    let fields = match &data.kind {
+        NoteEditorKind::Basic { front, back } => html! {
+            div class="field" {
+                label for="field-front" { (lang.t("field_front")) }
+                textarea id="field-front" name="front" rows="4" placeholder=(lang.t("placeholder_front")) maxlength="20000" required { (front) }
+            }
+            div class="field" {
+                label for="field-back" { (lang.t("field_back")) }
+                textarea id="field-back" name="back" rows="4" placeholder=(lang.t("placeholder_back")) maxlength="20000" required { (back) }
+            }
+        },
+        NoteEditorKind::ImageQa {
+            question,
+            question_image,
+            answer,
+            answer_image,
+        } => html! {
+            div class="field" {
+                label for="field-question" { (lang.t("field_question")) }
+                textarea id="field-question" name="question" rows="3" placeholder=(lang.t("placeholder_question")) maxlength="20000" { (question) }
+            }
+            (image_widget(lang, "question_image", lang.t("field_question_image"), question_image.as_ref()))
+            div class="field" {
+                label for="field-answer" { (lang.t("field_answer")) }
+                textarea id="field-answer" name="answer" rows="3" placeholder=(lang.t("placeholder_answer")) maxlength="20000" { (answer) }
+            }
+            (image_widget(lang, "answer_image", lang.t("field_answer_image"), answer_image.as_ref()))
+        },
+        NoteEditorKind::Occlusion { .. } => occlusion_editor(lang, &data.kind),
+    };
+
+    let content = html! {
+        a class="crumb" href=(format!("/decks/{}", data.deck_id)) { "← " (data.deck_name) }
+        div class="page-head" {
+            div {
+                h1 { (title) }
+                p class="sub" {
+                    span class="type-chip" { (type_icon(ty)) (lang.t(ty.title_key())) }
+                    " · " (lang.t(ty.desc_key()))
+                }
+            }
+        }
+        @if let Some(err) = &data.error {
+            div class="alert alert-error" role="alert" { (err) }
+        }
+        @if is_edit {
+            p class="hint-banner" { (lang.t("note_type_locked_hint")) }
+        }
+        form id="note-form" method="post" action=(action) class="note-form" data-note-type=(ty.as_str()) {
+            input type="hidden" name="note_type" value=(ty.as_str());
+            section class="panel note-fields" {
+                (fields)
+                div class="field tags-field" {
+                    label for="field-tags" { (lang.t("field_tags")) }
+                    input id="field-tags" name="tags" type="text" value=(data.tags) placeholder=(lang.t("field_tags_placeholder")) maxlength="2000" autocomplete="off";
+                    p class="help" { (lang.t("field_tags_help")) }
+                }
+                div class="form-actions" {
+                    button class="btn btn-primary" type="submit" { (submit_label) }
+                    a class="btn btn-ghost" href=(format!("/decks/{}", data.deck_id)) { (lang.t("cancel")) }
+                }
+            }
+        }
+        @if is_occlusion {
+            script src="/static/occlusion-editor.js" defer {}
+        }
+    };
+    layout(lang, title, "decks", next, flash, content)
+}
+
+// ---------------------------------------------------------------------------
+// Review
+// ---------------------------------------------------------------------------
+
+fn occl_frame(image: &ImageView, svg: Html) -> Html {
+    html! {
+        div class="occl-frame" {
+            img src=(image.url) alt="" draggable="false" {}
+            (svg)
+        }
+    }
+}
+
+pub fn review_page(lang: Lang, next: &str, flash: Option<&str>, data: &ReviewData) -> Html {
+    let show = data.show_answer;
+    let content = html! {
+        div class="review-top" {
+            div class="review-nav" {
+                a class="crumb" href=(format!("/decks/{}", data.deck_id)) { "← " (data.deck_name) }
+                div class="badge-row compact" {
+                    span class="badge badge-new" { span class="badge-dot" {} (lang.t("badge_new")) strong { (data.counts.new_available) } }
+                    span class="badge badge-learning" { span class="badge-dot" {} (lang.t("badge_learning")) strong { (data.counts.learning_due) } }
+                    span class="badge badge-due" { span class="badge-dot" {} (lang.t("badge_due")) strong { (data.counts.review_due) } }
+                }
+            }
+            div class="review-tools" {
+                @if data.can_undo {
+                    form method="post" action="/review/undo" class="undo-form" data-undo-form {
+                        input type="hidden" name="next" value=(next);
+                        button class="btn btn-ghost btn-sm" type="submit" title=(lang.t("review_undo_hint")) {
+                            (tool_icon("undo")) span { (lang.t("review_undo")) } kbd { "U" }
+                        }
+                    }
+                }
+                a class="btn btn-ghost btn-sm" href=(format!("/decks/{}", data.deck_id)) { (lang.t("back_to_deck")) }
+            }
+        }
+
+        article class="review-card card" data-review-card data-show-answer=(if show { "true" } else { "false" }) {
+            @match &data.content {
+                ReviewContent::Basic { front, back } => {
+                    section class="review-section review-question" {
+                        span class="section-label" { (lang.t("review_question_label")) }
+                        div class="card-text" { (front) }
+                    }
+                    @if show {
+                        div class="answer-divider" {}
+                        section class="review-section review-answer" {
+                            span class="section-label" { (lang.t("review_answer_label")) }
+                            div class="card-text" { (back) }
+                        }
+                    }
+                }
+                ReviewContent::ImageQa { question, question_image, answer, answer_image } => {
+                    section class="review-section review-question" {
+                        span class="section-label" { (lang.t("review_question_label")) }
+                        @if !question.is_empty() {
+                            div class="card-text" { (question) }
+                        }
+                        @if let Some(img) = question_image {
+                            div class="card-image" { img src=(img.url) alt=(lang.t("image_alt")) {} }
+                        }
+                    }
+                    @if show {
+                        div class="answer-divider" {}
+                        section class="review-section review-answer" {
+                            span class="section-label" { (lang.t("review_answer_label")) }
+                            @if !answer.is_empty() {
+                                div class="card-text" { (answer) }
+                            }
+                            @if let Some(img) = answer_image {
+                                div class="card-image" { img src=(img.url) alt=(lang.t("image_alt")) {} }
+                            }
+                        }
+                    }
+                }
+                ReviewContent::Occlusion { header, extra, image, shapes, mode, active_id } => {
+                    @let instruction = match mode {
+                        OcclusionMode::HideAllGuessOne => Some(lang.t("occl_instruction_guess_one")),
+                        OcclusionMode::HideOneGuessOne => Some(lang.t("occl_instruction_hide_one")),
+                        OcclusionMode::HideAllRevealAll => Some(lang.t("occl_instruction_hide_all")),
+                    };
+                    section class="review-section review-question occl-review" {
+                        @if instruction.is_some() {
+                            span class="section-label" { (lang.t("review_question_label")) }
+                        }
+                        @if !header.is_empty() {
+                            div class="card-text occl-header" { (header) }
+                        }
+                        (occl_frame(image, occlusion_svg(shapes, *mode, active_id.as_deref(), show)))
+                        @if !show {
+                            @if let Some(ins) = instruction {
+                                p class="occl-instruction" { (ins) }
+                            }
+                        }
+                    }
+                    @if show && !extra.is_empty() {
+                        div class="answer-divider" {}
+                        section class="review-section review-answer" {
+                            span class="section-label" { (lang.t("review_answer_label")) }
+                            div class="card-text" { (extra) }
+                        }
+                    }
+                }
+            }
+
+            @if show {
+                form method="post" action=(format!("/review/{}/answer", data.card_id)) id="rating-form" class="rating-form" {
+                    div class="rating-row" {
+                        @for (rating, label_key, css, kbd) in [
+                            (Rating::Again, "rating_again", "rate-again", "1"),
+                            (Rating::Hard, "rating_hard", "rate-hard", "2"),
+                            (Rating::Good, "rating_good", "rate-good", "3"),
+                            (Rating::Easy, "rating_easy", "rate-easy", "4"),
+                        ] {
+                            @let preview = data.previews.iter().find(|(r, _)| *r == rating).map(|(_, p)| p.as_str()).unwrap_or("");
+                            button type="submit" name="rating" value=(rating.as_i64()) class=(format!("rate-btn {}", css)) {
+                                kbd class="rate-key" { (kbd) }
+                                span class="rate-name" { (lang.t(label_key)) }
+                                span class="rate-interval" { (preview) }
+                            }
+                        }
+                    }
+                    p class="key-hint" { (lang.t("review_keyboard_hint_answer")) }
+                }
+            } @else {
+                div class="review-reveal" {
+                    a class="btn btn-primary btn-wide" id="show-answer-btn" href=(format!("/review/{}?show=1", data.card_id)) {
+                        (lang.t("show_answer")) kbd { "Space" }
+                    }
+                    p class="key-hint" { (lang.t("review_keyboard_hint_question")) }
+                }
+            }
+        }
+    };
+    layout(lang, &format!("{} · {}", lang.t("review_label"), data.deck_name), "decks", next, flash, content)
+}
+
+pub fn done_page(lang: Lang, next: &str, flash: Option<&str>, data: &DoneData) -> Html {
+    let content = html! {
+        a class="crumb" href=(format!("/decks/{}", data.deck_id)) { "← " (data.deck_name) }
+        section class="done-card card" {
+            div class="done-icon" aria-hidden="true" {
+                svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" {
+                    path d="M4 12.5l5 5L20 6.5" {}
+                }
+            }
+            h1 { (lang.t("review_done_title")) }
+            p class="sub" { (lang.t("review_done_body")) }
+            @if data.limit_new {
+                p class="notice" { (lang.t("review_done_more_new")) }
+            }
+            @if data.limit_reviews {
+                p class="notice" { (lang.t("review_done_more_reviews")) }
+            }
+            @if let Some(due) = data.next_due {
+                @if due > data.now {
+                    p class="next-due" { (lang.t("next_card_due")) " " (format_duration(lang, due - data.now)) }
+                }
+            }
+            div class="done-actions" {
+                a class="btn btn-primary" href=(format!("/decks/{}", data.deck_id)) { (lang.t("back_to_deck")) }
+                @if data.can_undo {
+                    form method="post" action="/review/undo" {
+                        input type="hidden" name="next" value=(format!("/decks/{}/review", data.deck_id));
+                        button class="btn btn-outline" type="submit" { (lang.t("review_undo")) }
+                    }
+                }
+            }
+        }
+    };
+    layout(lang, lang.t("review_done_title"), "decks", next, flash, content)
+}
+
+// ---------------------------------------------------------------------------
+// Stats
+// ---------------------------------------------------------------------------
+
+fn day_label(date: &chrono::NaiveDate) -> String {
+    format!("{:02}/{:02}", date.day(), date.month())
+}
+
+pub fn stats_page(lang: Lang, next: &str, flash: Option<&str>, stats: &GlobalStats) -> Html {
+    let max_day = stats.days.iter().map(|d| d.total).max().unwrap_or(0).max(1);
+    let has_reviews = stats.days.iter().any(|d| d.total > 0);
+    let retention_text = match stats.retention_30d {
+        Some(r) => format!("{:.0}%", r * 100.0),
+        None => "—".to_string(),
+    };
+    let content = html! {
+        div class="page-head" {
+            div {
+                h1 { (lang.t("stats_title")) }
+                p class="sub" { (lang.t("stats_subtitle")) }
+            }
+        }
+        section class="stat-cards" {
+            div class="stat-card card" {
+                span class="stat-card-label" { (lang.t("stat_total_cards")) }
+                strong class="stat-card-num" { (stats.total_cards) }
+            }
+            div class="stat-card card" {
+                span class="stat-card-label" { (lang.t("stat_due_now")) }
+                strong class="stat-card-num" { (stats.due_now) }
+            }
+            div class="stat-card card" {
+                span class="stat-card-label" { (lang.t("stat_new_available")) }
+                strong class="stat-card-num" { (stats.new_available) }
+            }
+            div class="stat-card card" {
+                span class="stat-card-label" { (lang.t("stat_reviews_today")) }
+                strong class="stat-card-num" { (stats.reviews_today) }
+            }
+            div class="stat-card card" {
+                span class="stat-card-label" { (lang.t("stat_retention_30d")) }
+                strong class="stat-card-num" { (retention_text) }
+                @if stats.retention_30d.is_none() {
+                    span class="stat-card-help" { (lang.t("stats_retention_na")) }
+                } @else {
+                    span class="stat-card-help" { (lang.t("stat_retention_help")) }
+                }
+            }
+        }
+
+        section class="panel chart-panel" {
+            div class="panel-head" {
+                h2 { (lang.t("stats_last_14_days")) }
+                div class="chart-legend" {
+                    span class="legend-item" { span class="legend-dot dot-correct" {} (lang.t("stats_legend_correct")) }
+                    span class="legend-item" { span class="legend-dot dot-again" {} (lang.t("stats_legend_again")) }
+                }
+            }
+            @if !has_reviews {
+                div class="empty-state small" { p { (lang.t("stats_no_reviews")) } }
+            } @else {
+                div class="bar-chart" role="img" aria-label=(lang.t("stats_last_14_days")) {
+                    @for day in &stats.days {
+                        @let h = (day.total as f64 / max_day as f64 * 100.0).max(if day.total > 0 { 4.0 } else { 0.0 });
+                        @let correct_pct = if day.total > 0 { day.correct as f64 / day.total as f64 * 100.0 } else { 0.0 };
+                        @let title = format!("{} · {} {}", day_label(&day.date), day.correct, lang.t("stats_bar_title"));
+                        div class="bar-col" title=(title) {
+                            span class="bar-count" { @if day.total > 0 { (day.total) } }
+                            div class="bar-track" {
+                                @if day.total > 0 {
+                                    div class="bar-total" style=(format!("height:{:.1}%", h)) {
+                                        div class="bar-again" style=(format!("height:{:.1}%", 100.0 - correct_pct)) {}
+                                        div class="bar-correct" style=(format!("height:{:.1}%", correct_pct)) {}
+                                    }
+                                } @else {
+                                    div class="bar-empty" {}
+                                }
+                            }
+                            span class="bar-label" { (day_label(&day.date)) }
+                        }
+                    }
+                }
+            }
+        }
+
+        section class="panel decks-table-panel" {
+            div class="panel-head" { h2 { (lang.t("stats_by_deck")) } }
+            @if stats.per_deck.is_empty() {
+                div class="empty-state small" { p { (lang.t("stats_deck_empty")) } }
+            } @else {
+                div class="table-wrap" {
+                    table class="decks-table" {
+                        thead {
+                            tr {
+                                th { (lang.t("nav_decks")) }
+                                th class="num" { (lang.t("stats_cards_column")) }
+                                th class="num" { (lang.t("badge_new")) }
+                                th class="num" { (lang.t("badge_learning")) }
+                                th class="num" { (lang.t("badge_due")) }
+                                th {}
+                            }
+                        }
+                        tbody {
+                            @for (deck, counts) in &stats.per_deck {
+                                tr {
+                                    td { a class="deck-link" href=(format!("/decks/{}", deck.id)) { (deck.name) } }
+                                    td class="num" { (counts.total) }
+                                    td class="num" { (counts.new_available) }
+                                    td class="num" { (counts.learning_due) }
+                                    td class="num" { (counts.review_due) }
+                                    td class="num" { a class="btn btn-ghost btn-xs" href=(format!("/decks/{}/review", deck.id)) { (lang.t("study")) } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    layout(lang, lang.t("stats_title"), "stats", next, flash, content)
+}
+
+
+// ---------------------------------------------------------------------------
+// Storage & backups
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct StorageData {
+    pub backups: Vec<BackupInfo>,
+    pub db_size: u64,
+    pub media_count: i64,
+    pub media_bytes: u64,
+    pub data_dir: String,
+    pub backup_dir: String,
+    pub interval_hours: u64,
+    pub cloud_enabled: bool,
+    pub cloud_prefix: String,
+}
+
+fn human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{} {}", bytes, UNITS[unit])
+    } else {
+        format!("{:.1} {}", value, UNITS[unit])
+    }
+}
+
+fn format_timestamp(ts: i64) -> String {
+    Local
+        .timestamp_opt(ts, 0)
+        .single()
+        .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_else(|| ts.to_string())
+}
+
+pub fn storage_page(lang: Lang, next: &str, flash: Option<&str>, data: &StorageData) -> Html {
+    let schedule = if data.interval_hours == 0 {
+        lang.t("storage_schedule_off").to_string()
+    } else {
+        lang.t("storage_schedule_hours")
+            .replace("%s", &data.interval_hours.to_string())
+    };
+    let media_line = format!(
+        "{} · {}",
+        plural(lang, data.media_count, "word_file", "word_files"),
+        human_bytes(data.media_bytes)
+    );
+    let content = html! {
+        div class="page-head" {
+            div {
+                h1 { (lang.t("storage_title")) }
+                p class="sub" { (lang.t("storage_subtitle")) }
+            }
+            form method="post" action="/storage/backup" {
+                button class="btn btn-primary" type="submit" { (lang.t("storage_backup_now")) }
+            }
+        }
+
+        section class="storage-grid" {
+            div class="panel" {
+                div class="panel-head" {
+                    h2 { (lang.t("storage_overview_title")) }
+                }
+                dl class="storage-facts" {
+                    div {
+                        dt { (lang.t("storage_data_dir")) }
+                        dd class="mono" { (data.data_dir) }
+                    }
+                    div {
+                        dt { (lang.t("storage_db_size")) }
+                        dd { (human_bytes(data.db_size)) }
+                    }
+                    div {
+                        dt { (lang.t("storage_media_stats")) }
+                        dd { (media_line) }
+                    }
+                    div {
+                        dt { (lang.t("storage_backup_dir")) }
+                        dd class="mono" { (data.backup_dir) }
+                    }
+                    div {
+                        dt { (lang.t("storage_schedule")) }
+                        dd { (schedule) }
+                    }
+                }
+            }
+
+            div class="panel" {
+                div class="panel-head" {
+                    h2 { (lang.t("storage_cloud_title")) }
+                }
+                @if data.cloud_enabled {
+                    p class="help" { (lang.t("storage_cloud_enabled")) }
+                    p class="storage-prefix" {
+                        span { (lang.t("storage_cloud_prefix")) ": " }
+                        code class="mono" { (data.cloud_prefix) }
+                    }
+                    div class="btn-row" {
+                        form method="post" action="/storage/cloud/sync" {
+                            button class="btn btn-primary" type="submit" { (lang.t("storage_cloud_upload")) }
+                        }
+                        form method="post" action="/storage/cloud/pull" data-confirm=(lang.t("storage_cloud_pull_confirm")) {
+                            button class="btn" type="submit" { (lang.t("storage_cloud_pull")) }
+                        }
+                    }
+                } @else {
+                    p class="help" { (lang.t("storage_cloud_disabled")) }
+                }
+            }
+        }
+
+        section class="panel storage-backups-panel" {
+            div class="panel-head" {
+                div {
+                    h2 { (lang.t("storage_backups_title")) }
+                    p class="help" { (lang.t("storage_backups_subtitle")) }
+                }
+            }
+            @if data.backups.is_empty() {
+                div class="empty-state small" {
+                    p { (lang.t("storage_no_backups")) }
+                }
+            } @else {
+                div class="table-wrap" {
+                    table class="backups-table" {
+                        thead {
+                            tr {
+                                th { (lang.t("storage_filename")) }
+                                th { (lang.t("storage_created")) }
+                                th class="num" { (lang.t("storage_size")) }
+                                th { (lang.t("storage_sha")) }
+                                th { (lang.t("storage_actions")) }
+                            }
+                        }
+                        tbody {
+                            @for backup in &data.backups {
+                                tr {
+                                    td {
+                                        span class="backup-name mono" { (backup.filename) }
+                                    }
+                                    td data-label=(lang.t("storage_created")) { (format_timestamp(backup.created_at)) }
+                                    td class="num" data-label=(lang.t("storage_size")) { (human_bytes(backup.size)) }
+                                    td data-label=(lang.t("storage_sha")) {
+                                        @if let Some(sha) = &backup.sha256 {
+                                            code class="sha mono" title=(sha) { (sha) }
+                                            span class="sha-hint" { (lang.t("storage_verify_ok")) }
+                                        } @else {
+                                            span class="help" { "—" }
+                                        }
+                                    }
+                                    td {
+                                        div class="backup-actions" {
+                                            a class="btn btn-ghost btn-xs" href=(format!("/storage/download/{}", enc(&backup.filename))) {
+                                                (lang.t("storage_download"))
+                                            }
+                                            form method="post" action=(format!("/storage/restore/{}", enc(&backup.filename))) data-confirm=(lang.t("storage_confirm_restore")) {
+                                                button class="btn btn-ghost btn-xs" type="submit" { (lang.t("storage_restore")) }
+                                            }
+                                            form method="post" action=(format!("/storage/delete/{}", enc(&backup.filename))) data-confirm=(lang.t("storage_confirm_delete")) {
+                                                button class="btn btn-ghost btn-xs btn-danger-text" type="submit" { (lang.t("storage_delete")) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            div class="storage-restore" {
+                h3 { (lang.t("storage_restore_upload")) }
+                p class="help" { (lang.t("storage_restore_hint")) }
+                form class="storage-upload-form" method="post" action="/storage/restore" enctype="multipart/form-data" data-confirm=(lang.t("storage_confirm_restore")) {
+                    input type="file" name="archive" accept=".zip,application/zip" required;
+                    button class="btn" type="submit" { (lang.t("storage_restore")) }
+                }
+            }
+        }
+    };
+    layout(lang, lang.t("storage_title"), "storage", next, flash, content)
+}
