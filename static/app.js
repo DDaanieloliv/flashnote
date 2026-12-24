@@ -266,6 +266,303 @@
   }
 
   /* ------------------------------------------------------------------ *
+   * BookReader-style leaf edges + 2-up page-turn animation
+   * ------------------------------------------------------------------ */
+
+  function leafSlot(rawUrl) {
+    var a = document.createElement("a");
+    a.href = rawUrl;
+    var path = a.pathname.replace(/\/+$/, "") || "/";
+    var query = a.search || "";
+    var parts = path.split("/").filter(Boolean);
+    if (path === "/decks") return 0;
+    if (parts[0] === "decks" && parts.length === 2) return 1;
+    if (parts[0] === "decks" && parts[2] === "notes" && parts[3] === "new") {
+      return query.indexOf("type=") !== -1 ? 3 : 2;
+    }
+    if (parts[0] === "decks" && parts[2] === "review") return 4;
+    if (parts[0] === "review") return 4;
+    if (parts[0] === "notes" && parts[2] === "edit") return 3;
+    if (path === "/stats") return 5;
+    if (parts[0] === "storage") return 6;
+    return null;
+  }
+
+  function bookLeaves() {
+    var book = document.querySelector(".book");
+    if (!book) return [];
+    return (book.getAttribute("data-book-leaves") || "").split(",").filter(Boolean).map(function (entry) {
+      var idx = entry.indexOf(":");
+      return { slot: parseInt(entry.slice(0, idx), 10), url: entry.slice(idx + 1) };
+    }).filter(function (item) {
+      return isFinite(item.slot) && item.url;
+    });
+  }
+
+  function slotForHref(href) {
+    var a = document.createElement("a");
+    a.href = href;
+    var key = a.pathname + a.search;
+    var list = bookLeaves();
+    for (var i = 0; i < list.length; i++) {
+      var b = document.createElement("a");
+      b.href = list[i].url;
+      if (b.pathname + b.search === key) return list[i].slot;
+    }
+    return leafSlot(href);
+  }
+
+  function initLeafEdges(current) {
+    var edges = document.querySelectorAll(".book-leaf-edge.is-turnable");
+    for (var i = 0; i < edges.length; i++) initLeafEdge(edges[i], current);
+  }
+
+  function initLeafEdge(edge, current) {
+    var bar = edge.querySelector(".br-leaf-edges__bar");
+    var label = edge.querySelector(".br-leaf-edges__label");
+    var slots = (edge.getAttribute("data-edge-slots") || "").split(",").map(Number);
+    var urls = (edge.getAttribute("data-edge-urls") || "").split(",");
+    var count = Math.min(slots.length, urls.length);
+    var rightSide = edge.classList.contains("book-leaf-edge-right");
+    var pageWord = t("book_edge_page", "Page");
+
+    function targetAt(event) {
+      if (!count) return null;
+      var box = edge.getBoundingClientRect();
+      var x = Math.max(0, Math.min(event.clientX - box.left, box.width));
+      var idx = Math.floor(x / (box.width || 1) * count);
+      if (idx < 0) idx = 0;
+      if (idx >= count) idx = count - 1;
+      return { slot: slots[idx], url: urls[idx], x: x, y: event.clientY - box.top };
+    }
+
+    function follow(event) {
+      var target = targetAt(event);
+      if (!target || !bar || !label) return;
+      bar.style.display = "block";
+      label.style.display = "block";
+      bar.style.left = target.x + "px";
+      if (rightSide) {
+        label.style.left = target.x + "px";
+        label.style.right = "auto";
+      } else {
+        label.style.right = (edge.offsetWidth - target.x) + "px";
+        label.style.left = "auto";
+      }
+      label.style.top = target.y + "px";
+      var folio = ("0" + (target.slot * 2 + 1)).slice(-2);
+      label.textContent = pageWord + " " + folio;
+      edge.setAttribute("href", target.url);
+      edge.setAttribute("data-turn-distance", String(Math.abs(target.slot - current)));
+    }
+
+    function hide() {
+      if (bar) bar.style.display = "none";
+      if (label) label.style.display = "none";
+    }
+
+    edge.addEventListener("mouseenter", follow);
+    edge.addEventListener("mousemove", follow);
+    edge.addEventListener("mouseleave", hide);
+  }
+
+  var turning = false;
+  var turnStage = null;
+  var turnTimer = null;
+
+  function clearTurn() {
+    if (turnTimer) {
+      window.clearTimeout(turnTimer);
+      turnTimer = null;
+    }
+    if (turnStage && turnStage.parentNode) turnStage.parentNode.removeChild(turnStage);
+    turnStage = null;
+    turning = false;
+  }
+
+  function prefersReducedMotion() {
+    return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+
+  function playTurn(distance, direction, done) {
+    var book = document.querySelector(".book");
+    if (!book || turning || prefersReducedMotion() || distance < 1) {
+      done();
+      return;
+    }
+    var spread = book.querySelector(".book-spread");
+    var verso = book.querySelector(".book-page.is-verso:not(.is-single-page)");
+    var recto = book.querySelector(".book-page.is-recto");
+    if (!spread || !verso || !recto) {
+      done();
+      return;
+    }
+
+    turning = true;
+    var vRect = verso.getBoundingClientRect();
+    var rRect = recto.getBoundingClientRect();
+    var gutter = vRect.right;
+    var stage = document.createElement("div");
+    stage.className = "book-turn-stage" + (direction < 0 ? " is-backward" : "");
+    stage.setAttribute("aria-hidden", "true");
+    stage.style.left = "0";
+    stage.style.top = "0";
+    stage.style.width = window.innerWidth + "px";
+    stage.style.height = window.innerHeight + "px";
+
+    function addLeaf(rect, source, cls, z) {
+      var wrap = document.createElement("div");
+      wrap.className = "turn-leaf " + cls;
+      wrap.style.left = rect.left + "px";
+      wrap.style.top = rect.top + "px";
+      wrap.style.width = rect.width + "px";
+      wrap.style.height = rect.height + "px";
+      wrap.style.zIndex = String(z);
+      var page = source ? source.cloneNode(true) : document.createElement("section");
+      if (!source) {
+        page.className = "book-page " + cls;
+        var head = (cls.indexOf("is-recto") !== -1 ? recto : verso).querySelector(".page-running-head");
+        if (head) page.appendChild(head.cloneNode(true));
+      } else {
+        // Detach cloned controls from the live document's forms/ids so the
+        // animation never alters what a pending form submission sends.
+        var origControls = source.querySelectorAll("input,textarea,select,button,form");
+        var copyControls = page.querySelectorAll("input,textarea,select,button,form");
+        for (var j = 0; j < copyControls.length; j++) {
+          var c = copyControls[j];
+          var orig = origControls[j];
+          c.removeAttribute("id");
+          c.removeAttribute("name");
+          c.removeAttribute("form");
+          c.setAttribute("tabindex", "-1");
+          if (orig && (c.tagName === "TEXTAREA" || c.tagName === "INPUT" || c.tagName === "SELECT")) {
+            c.value = orig.value;
+          }
+        }
+      }
+      wrap.appendChild(page);
+      stage.appendChild(wrap);
+      return wrap;
+    }
+
+    var forward = direction > 0;
+    var under = addLeaf(forward ? vRect : rRect, null, forward ? "is-verso" : "is-recto", 1);
+    var facing = addLeaf(forward ? rRect : vRect, forward ? recto : verso, forward ? "is-recto" : "is-verso", 2);
+    var entering = addLeaf(forward ? rRect : vRect, null, forward ? "is-recto" : "is-verso", 3);
+    var exiting = addLeaf(forward ? vRect : rRect, forward ? verso : recto, forward ? "is-verso" : "is-recto", 4);
+
+    var edgeWidth = Math.min(Math.max(distance, 1), 6) * 5;
+    var edges = document.createElement("div");
+    edges.className = "turn-edges";
+    edges.style.height = vRect.height + "px";
+    edges.style.width = edgeWidth + "px";
+    edges.style.top = vRect.top + "px";
+    if (forward) {
+      edges.style.left = rRect.right + "px";
+      edges.style.transformOrigin = (gutter - rRect.right) + "px center";
+    } else {
+      edges.style.left = (vRect.left - edgeWidth) + "px";
+      edges.style.transformOrigin = (gutter - vRect.left + edgeWidth) + "px center";
+    }
+    edges.style.zIndex = "5";
+    stage.appendChild(edges);
+    document.body.appendChild(stage);
+    turnStage = stage;
+
+    var live = document.getElementById("fn-turn-status");
+    if (live) live.textContent = t("book_turning", "Turning the page…");
+
+    // BookReader 2-up timing: flipSpeed (400ms) + number of leaves being turned.
+    var duration = 400 + Math.min(distance, 24);
+    var opts = { duration: duration, easing: "ease-in", fill: "none" };
+    var play = function (el, frames) {
+      if (el && el.animate) el.animate(frames, opts);
+    };
+
+    if (forward) {
+      exiting.style.transformOrigin = "right center";
+      entering.style.transformOrigin = "left center";
+      play(exiting, [{ transform: "rotateY(0deg)" }, { transform: "rotateY(180deg)" }]);
+      play(entering, [{ transform: "rotateY(-180deg)" }, { transform: "rotateY(0deg)" }]);
+      play(edges, [{ transform: "rotateY(0deg)" }, { transform: "rotateY(-180deg)" }]);
+    } else {
+      exiting.style.transformOrigin = "left center";
+      entering.style.transformOrigin = "right center";
+      play(exiting, [{ transform: "rotateY(0deg)" }, { transform: "rotateY(-180deg)" }]);
+      play(entering, [{ transform: "rotateY(180deg)" }, { transform: "rotateY(0deg)" }]);
+      play(edges, [{ transform: "rotateY(0deg)" }, { transform: "rotateY(180deg)" }]);
+    }
+
+    turnTimer = window.setTimeout(function () {
+      clearTurn();
+      done();
+    }, duration + 20);
+  }
+
+  function initBookTurns() {
+    var book = document.querySelector(".book");
+    var current = book ? parseInt(book.getAttribute("data-book-leaf"), 10) : NaN;
+    initLeafEdges(current);
+
+    var status = document.createElement("span");
+    status.id = "fn-turn-status";
+    status.className = "sr-only";
+    status.setAttribute("aria-live", "polite");
+    document.body.appendChild(status);
+
+    window.addEventListener("pageshow", clearTurn);
+
+    document.addEventListener("click", function (event) {
+      if (event.defaultPrevented || event.button !== 0) return;
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      var link = event.target && event.target.closest ? event.target.closest("a[href]") : null;
+      if (!link) return;
+      if (link.hasAttribute("download") || link.target === "_blank" || link.hasAttribute("data-no-turn")) return;
+      var href = link.getAttribute("href");
+      if (!href || href.charAt(0) === "#" || /^(mailto:|javascript:|tel:)/i.test(href)) return;
+
+      var dest;
+      try {
+        dest = new URL(href, window.location.href);
+      } catch (err) {
+        return;
+      }
+      if (dest.origin !== window.location.origin) return;
+      if (/^\/(static|api|media|lang)\//.test(dest.pathname)) return;
+
+      var target = slotForHref(dest.href);
+      var override = link.getAttribute("data-turn-distance");
+      var distance = override !== null
+        ? parseInt(override, 10)
+        : (isFinite(current) && target !== null ? Math.abs(target - current) : 0);
+      if (!isFinite(distance) || distance < 1) return;
+
+      var direction = 1;
+      if (link.classList.contains("book-leaf-edge")) {
+        direction = link.classList.contains("book-leaf-edge-right") ? 1 : -1;
+      } else if (isFinite(current) && target !== null) {
+        direction = target > current ? 1 : -1;
+      }
+
+      event.preventDefault();
+      playTurn(distance, direction, function () {
+        window.location.href = dest.href;
+      });
+    });
+
+    document.addEventListener("submit", function (event) {
+      if (event.defaultPrevented) return;
+      var form = event.target;
+      if (!form || form.tagName !== "FORM") return;
+      var action = form.getAttribute("action") || window.location.pathname;
+      var target = slotForHref(action);
+      var distance = isFinite(current) && target !== null ? Math.abs(target - current) : 0;
+      if (distance < 1 || target <= current) return;
+      playTurn(distance, 1, function () {});
+    });
+  }
+
+  /* ------------------------------------------------------------------ *
    * Boot
    * ------------------------------------------------------------------ */
 
@@ -273,6 +570,7 @@
     var fields = document.querySelectorAll("[data-image-field]");
     for (var i = 0; i < fields.length; i++) initImageField(fields[i]);
     initReview();
+    initBookTurns();
   }
 
   if (document.readyState === "loading") {

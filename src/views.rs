@@ -236,6 +236,7 @@ pub struct BookSpread {
     pub right: Html,
     pub plate: Option<Html>,
     pub owner: Option<Html>,
+    pub deck: Option<String>,
     pub single: bool,
 }
 
@@ -248,6 +249,7 @@ impl BookSpread {
             right,
             plate: None,
             owner: None,
+            deck: None,
             single: false,
         }
     }
@@ -260,6 +262,7 @@ impl BookSpread {
             right: html! {},
             plate: None,
             owner: None,
+            deck: None,
             single: true,
         }
     }
@@ -272,6 +275,117 @@ impl BookSpread {
     pub fn with_owner(mut self, owner: Html) -> Self {
         self.owner = Some(owner);
         self
+    }
+
+    pub fn with_deck(mut self, deck_id: i64) -> Self {
+        self.deck = Some(deck_id.to_string());
+        self
+    }
+}
+
+/// Ordered leaves of the volume, matching the typed folios (01–14).
+/// Deck-scoped leaves (slots 1..=4) are skipped when there is no deck in context,
+/// so from `/decks` the next edge turns straight to `/stats` (several leaves ahead).
+const LEAF_SLOTS: usize = 7;
+
+fn leaf_slot(path: &str) -> Option<usize> {
+    let (path_only, query) = match path.split_once('?') {
+        Some((p, q)) => (p, q),
+        None => (path, ""),
+    };
+    let parts: Vec<&str> = path_only.split('/').filter(|s| !s.is_empty()).collect();
+    match parts.as_slice() {
+        ["decks"] => Some(0),
+        ["decks", _] => Some(1),
+        ["decks", _, "notes", "new"] => Some(if query.contains("type=") { 3 } else { 2 }),
+        ["decks", _, "review"] => Some(4),
+        ["review", ..] => Some(4),
+        ["notes", _, "edit"] => Some(3),
+        ["stats"] => Some(5),
+        ["storage", ..] => Some(6),
+        _ => None,
+    }
+}
+
+fn deck_from_path(path: &str) -> Option<String> {
+    let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    match parts.as_slice() {
+        ["decks", id, ..] => Some((*id).to_string()),
+        _ => None,
+    }
+}
+
+fn leaf_url(slot: usize, deck: Option<&str>) -> Option<String> {
+    match slot {
+        0 => Some("/decks".to_string()),
+        1..=4 => deck.map(|d| match slot {
+            1 => format!("/decks/{d}"),
+            2 => format!("/decks/{d}/notes/new"),
+            3 => format!("/decks/{d}/notes/new?type=basic"),
+            4 => format!("/decks/{d}/review"),
+            _ => unreachable!(),
+        }),
+        5 => Some("/stats".to_string()),
+        6 => Some("/storage".to_string()),
+        _ => None,
+    }
+}
+
+fn ordered_leaves(deck: Option<&str>) -> Vec<(usize, String)> {
+    (0..LEAF_SLOTS)
+        .filter(|slot| !(1..=4).contains(slot) || deck.is_some())
+        .filter_map(|slot| leaf_url(slot, deck).map(|url| (slot, url)))
+        .collect()
+}
+
+fn encode_leaves(leaves: &[(usize, String)]) -> String {
+    leaves
+        .iter()
+        .map(|(slot, url)| format!("{slot}:{url}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Internet Archive BookReader-style leaf edges: vertical fore-edge strips flanking
+/// the open spread, as wide as the thickness of the pages still unturned on that
+/// side. Hovering reveals a hairline and a "Page N" label; clicking anywhere along
+/// the strip jumps directly to the leaf under the cursor.
+fn leaf_edge(lang: Lang, left: bool, leaves: &[(usize, String)], current: Option<usize>) -> Html {
+    let side = if left { "left" } else { "right" };
+    let covered: Vec<&(usize, String)> = match current {
+        Some(slot) if left => leaves.iter().filter(|(s, _)| *s < slot).collect(),
+        Some(slot) => leaves.iter().filter(|(s, _)| *s > slot).collect(),
+        None => Vec::new(),
+    };
+    let count = covered.len();
+    let widths = format!("--edge-leaves: {count};");
+    if count == 0 || current.is_none() {
+        return html! {
+            div class=(format!("book-leaf-edge book-leaf-edge-{side}")) style=(widths) aria-hidden="true" {}
+        };
+    }
+    let slots = covered
+        .iter()
+        .map(|(slot, _)| slot.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let urls = covered
+        .iter()
+        .map(|(_, url)| url.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let nearest = if left {
+        covered.last().unwrap()
+    } else {
+        covered.first().unwrap()
+    };
+    let distance = nearest.0.abs_diff(current.unwrap());
+    let label = lang.t(if left { "book_prev_leaf" } else { "book_next_leaf" });
+    html! {
+        a class=(format!("book-leaf-edge book-leaf-edge-{side} is-turnable")) href=(nearest.1.as_str()) title=(label) aria-label=(label) data-book-edge=(if left { "prev" } else { "next" }) data-turn-distance=(distance) data-edge-slots=(slots) data-edge-urls=(urls) style=(widths) {
+            div class="br-leaf-edges__bar" aria-hidden="true" {}
+            div class="br-leaf-edges__label" aria-hidden="true" { (lang.t("book_edge_page")) }
+        }
     }
 }
 
@@ -310,10 +424,30 @@ pub fn layout(
     let next_enc = enc(next);
     let flash_msg = flash.and_then(|code| lang.flash(code));
     let chapter = spread.chapter;
+    let deck = spread.deck.or_else(|| deck_from_path(next));
+    let deck_ref = deck.as_deref();
+    let slot = leaf_slot(next);
+    let leaves = ordered_leaves(deck_ref);
+    let prev_edge = leaf_edge(lang, true, &leaves, slot);
+    let next_edge = leaf_edge(lang, false, &leaves, slot);
+    let left_count = slot.map(|s| leaves.iter().filter(|(n, _)| *n < s).count()).unwrap_or(0);
+    let right_count = slot.map(|s| leaves.iter().filter(|(n, _)| *n > s).count()).unwrap_or(0);
+    let book_style = format!(
+        "--edge-left-w: calc(var(--leaf-thickness) * {left_count}); --edge-right-w: calc(var(--leaf-thickness) * {right_count});"
+    );
+    let slot_str = slot.map(|s| s.to_string()).unwrap_or_default();
+    let nav_distance = |target: &str| {
+        slot.and_then(|s| leaf_slot(target).map(|t| s.abs_diff(t)))
+            .unwrap_or(0)
+    };
+    let d_decks = nav_distance("/decks");
+    let d_stats = nav_distance("/stats");
+    let d_storage = nav_distance("/storage");
+    let leaves_encoded = encode_leaves(&leaves);
     let book = if spread.single {
         html! {
-            div class="book is-single-leaf" {
-                div class="book-leaf-edge book-leaf-edge-left" aria-hidden="true" {}
+            div class="book is-single-leaf" data-book-leaf=("") data-book-leaves=(leaves_encoded) style=(book_style) {
+                (prev_edge)
                 div class="book-spread is-single" {
                     section class="book-page is-verso is-single-page" {
                         (running_head(lang, &chapter, false))
@@ -321,13 +455,13 @@ pub fn layout(
                         (folio(spread.folio.0, false))
                     }
                 }
-                div class="book-leaf-edge book-leaf-edge-right" aria-hidden="true" {}
+                (next_edge)
             }
         }
     } else {
         html! {
-            div class="book" {
-                div class="book-leaf-edge book-leaf-edge-left" aria-hidden="true" {}
+            div class="book" data-book-leaf=(slot_str) data-book-leaves=(leaves_encoded) style=(book_style) {
+                (prev_edge)
                 div class="book-spread" {
                     section class="book-page is-verso" {
                         (running_head(lang, &chapter, false))
@@ -348,7 +482,7 @@ pub fn layout(
                         }
                     }
                 }
-                div class="book-leaf-edge book-leaf-edge-right" aria-hidden="true" {}
+                (next_edge)
             }
         }
     };
@@ -377,9 +511,9 @@ pub fn layout(
                             span class="brand-caret" aria-hidden="true" { "_" }
                         }
                         nav class="main-nav" aria-label="Main" {
-                            a href="/decks" class=(if active == "decks" { "nav-link is-active" } else { "nav-link" }) { (lang.t("nav_decks")) }
-                            a href="/stats" class=(if active == "stats" { "nav-link is-active" } else { "nav-link" }) { (lang.t("nav_stats")) }
-                            a href="/storage" class=(if active == "storage" { "nav-link is-active" } else { "nav-link" }) { (lang.t("nav_storage")) }
+                            a href="/decks" class=(if active == "decks" { "nav-link is-active" } else { "nav-link" }) data-turn-distance=(d_decks) { (lang.t("nav_decks")) }
+                            a href="/stats" class=(if active == "stats" { "nav-link is-active" } else { "nav-link" }) data-turn-distance=(d_stats) { (lang.t("nav_stats")) }
+                            a href="/storage" class=(if active == "storage" { "nav-link is-active" } else { "nav-link" }) data-turn-distance=(d_storage) { (lang.t("nav_storage")) }
                         }
                         div class="lang-switch" aria-label=(lang.t("lang_label")) {
                             a href=(format!("/lang/en?next={}", next_enc)) class=(if lang == Lang::En { "lang-link is-active" } else { "lang-link" }) lang="en" { "EN" }
@@ -1092,6 +1226,8 @@ fn js_i18n(lang: Lang) -> String {
         "tool_polygon",
         "tool_select",
         "shapes_empty",
+        "book_turning",
+        "book_edge_page",
     ];
     let mut map = serde_json::Map::new();
     for k in keys {
@@ -1182,7 +1318,7 @@ pub fn note_editor_page(
             }
             script src="/static/occlusion-editor.js" defer {}
         };
-        BookSpread::spread(title, ("07", "08"), left, right).with_plate(plate)
+        BookSpread::spread(title, ("07", "08"), left, right).with_plate(plate).with_deck(data.deck_id)
     } else {
         let (owner_label, front_fields, back_fields) = match &data.kind {
             NoteEditorKind::Basic { front, back } => (
@@ -1249,7 +1385,7 @@ pub fn note_editor_page(
                 }
             }
         };
-        BookSpread::spread(title, ("07", "08"), left, right).with_owner(owner)
+        BookSpread::spread(title, ("07", "08"), left, right).with_owner(owner).with_deck(data.deck_id)
     };
     layout(lang, title, "decks", next, flash, spread)
 }
@@ -1417,7 +1553,7 @@ pub fn review_page(lang: Lang, next: &str, flash: Option<&str>, data: &ReviewDat
 
     let chapter = format!("{} · {}", lang.t("review_label"), data.deck_name);
     layout(lang, &chapter, "decks", next, flash,
-        BookSpread::spread(chapter.clone(), ("09", "10"), left, right))
+        BookSpread::spread(chapter.clone(), ("09", "10"), left, right).with_deck(data.deck_id))
 }
 
 pub fn done_page(lang: Lang, next: &str, flash: Option<&str>, data: &DoneData) -> Html {
@@ -1461,7 +1597,7 @@ pub fn done_page(lang: Lang, next: &str, flash: Option<&str>, data: &DoneData) -
         }
     };
     layout(lang, lang.t("review_done_title"), "decks", next, flash,
-        BookSpread::spread(lang.t("review_done_title"), ("09", "10"), left, right))
+        BookSpread::spread(lang.t("review_done_title"), ("09", "10"), left, right).with_deck(data.deck_id))
 }
 
 // ---------------------------------------------------------------------------

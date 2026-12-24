@@ -181,7 +181,8 @@ The UI defaults from the browser `Accept-Language` header and can be switched be
 The UI uses a monochrome open-book/typewriter visual direction:
 
 - palette: `#1f1f1f`, `#4d4d4d`, `#8a8a8a`, `#c7c7c7`, `#ececec` (with light/dark grayscale variants)
-- open-book composition: every screen is a two-page spread (`BookSpread` in `src/views.rs`) with verso/recto leaves, a shaded center gutter/spine, stacked leaf edges, running heads (verso `FlashNote`, recto chapter), typed folio numbers and CSS-counter chapter numbers in the top nav; on narrow screens the leaves stack into successive pages
+- open-book composition: every screen is a two-page spread (`BookSpread` in `src/views.rs`) with verso/recto leaves, a shaded center gutter/spine, Internet Archive BookReader-style leaf edges (vertical fore-edges tiled with the same 3px stacked-page stripe texture, their width proportional to the number of pages still unturned on that side), running heads (verso `FlashNote`, recto chapter), typed folio numbers and CSS-counter chapter numbers in the top nav; on narrow screens the leaves stack into successive pages
+- turning leaves: hovering an edge reveals a scrub hairline and a `Page N` label, and clicking anywhere along it jumps directly to the leaf under the cursor (deck-scoped leaves are skipped when no deck is open); any jump — including nav options such as Decks → Statistics — plays BookReader's 2-up leaf flip around the center gutter (outgoing leaf `0→±180°`, incoming leaf `∓180°→0°`, moving edge stack sweeping across the gutter), with duration `400ms + leaves skipped` and `prefers-reduced-motion` respected
 - typed brand: `FlashNote` is rendered in a monospace wordmark with a blinking caret (`_`) in the top bar and in the verso running head; page titles, labels, folios and card text stay monospace/typewritten
 - notebook inputs: text inputs/textareas use ruled-paper styling (line rules and margin rule) to feel like writing on lined paper; pages themselves carry faint horizontal rules
 - spread mapping: decks index | new deck, deck settings | notes, review question | answer/reveal & rating, stats cards | chart & per-deck ledger, storage overview/cloud | archives, note front | back (with `form="note-form"` associating split fields); the image occlusion editor sits on a fold-out plate below the spread
@@ -191,9 +192,9 @@ UI responsibilities are split by file:
 
 | File | UI responsibility |
 | --- | --- |
-| `src/views.rs` | Server-rendered HTML structure for every page (Maud templates): `BookSpread` verso/recto composition, running heads/folios, top bar/brand markup, deck/note/review/stats/storage pages, forms, tables, SVG occlusion rendering in review cards. |
-| `static/app.css` | Visual design and layout: palette/tokens, typography, open-book spread (gutter, leaf edges, running heads, folios, fold-out plate, responsive stacking), notebook ruled inputs, typed brand/caret animation, review/stats/storage styling, light/dark theme behavior. |
-| `static/app.js` | Progressive UI behavior: review keyboard shortcuts, confirm dialogs, submit locking, image upload/drag-drop widgets, note type switching helpers, small form UX. |
+| `src/views.rs` | Server-rendered HTML structure for every page (Maud templates): `BookSpread` verso/recto composition, ordered leaf slots and BookReader-style edge strips, running heads/folios, top bar/brand markup, deck/note/review/stats/storage pages, forms, tables, SVG occlusion rendering in review cards. |
+| `static/app.css` | Visual design and layout: palette/tokens, typography, open-book spread (gutter, striped leaf edges, hover hairline/label, running heads, folios, fold-out plate, responsive stacking, leaf-flip stage), notebook ruled inputs, typed brand/caret animation, review/stats/storage styling, light/dark theme behavior. |
+| `static/app.js` | Progressive UI behavior: review keyboard shortcuts, confirm dialogs, submit locking, image upload/drag-drop widgets, BookReader-style edge scrubbing and 2-up page-turn animation, small form UX. |
 | `static/occlusion-editor.js` | Interactive occlusion editor UI: SVG canvas drawing (rect/ellipse/polygon), selection/drag/delete/undo, preview rendering, shape serialization for note forms. |
 | `src/handlers.rs` | UI-facing request handling: renders pages, validates form input, sets flash messages/redirects, serves embedded static assets/media, handles storage/backup/cloud actions. |
 | `src/i18n.rs` | UI text/localization (EN/PT-BR labels, messages, errors, flash strings). |
