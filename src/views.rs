@@ -1413,8 +1413,8 @@ pub fn note_editor_page(
 /// Fixed bounding box for the occlusion review image, in CSS pixels.
 /// Using a fixed size (instead of `vw`/`vh` or percentage limits) keeps the
 /// image stable when the viewport changes, e.g. when DevTools is docked.
-const OCCL_REVIEW_MAX_W: f64 = 528.0;
-const OCCL_REVIEW_MAX_H: f64 = 520.0;
+const OCCL_REVIEW_MAX_W: f64 = 590.0;
+const OCCL_REVIEW_MAX_H: f64 = 620.0;
 
 fn occl_review_size(image: &ImageView) -> Option<(u32, u32)> {
     if image.width <= 0 || image.height <= 0 {
