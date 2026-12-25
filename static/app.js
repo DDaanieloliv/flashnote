@@ -249,6 +249,12 @@
         if (showBtn) {
           event.preventDefault();
           showBtn.click();
+          return;
+        }
+        var revealLink = document.querySelector(".book-unturned");
+        if (revealLink) {
+          event.preventDefault();
+          revealLink.click();
         }
         return;
       }

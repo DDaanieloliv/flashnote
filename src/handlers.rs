@@ -908,7 +908,11 @@ pub async fn review_start(
 }
 
 fn image_view(media: Option<Media>) -> Option<ImageView> {
-    media.map(|m| ImageView { url: m.url() })
+    media.map(|m| ImageView {
+        url: m.url(),
+        width: m.width,
+        height: m.height,
+    })
 }
 
 pub async fn review_card(
@@ -975,6 +979,11 @@ pub async fn review_card(
             else {
                 return Err(AppError::not_found(lang, &req_next, "err_media_not_found"));
             };
+            let image = ImageView {
+                url: media.url(),
+                width: media.width,
+                height: media.height,
+            };
             let active_id = if f.mode.one_card_per_shape() {
                 Some(
                     card.template_key
@@ -988,7 +997,7 @@ pub async fn review_card(
             ReviewContent::Occlusion {
                 header: f.header,
                 extra: f.extra,
-                image: ImageView { url: media.url() },
+                image,
                 shapes: f.shapes,
                 mode: f.mode,
                 active_id,

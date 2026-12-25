@@ -88,7 +88,7 @@ translations! {
     footer_line => ("Self-hosted flashcards · Your data stays on this machine", "Flashcards auto-hospedados · Seus dados ficam nesta máquina"),
     book_contents => ("Contents", "Sumário"),
     book_ledger => ("Ledger", "Registro"),
-    book_turn_page => ("Turn the page", "Vire a página"),
+    review_reveal_answer => ("Reveal answer", "Revelar resposta"),
     book_end_of_chapter => ("End of chapter", "Fim do capítulo"),
     book_editor_guide => ("Editor's notes", "Notas do editor"),
     book_prev_leaf => ("Previous page", "Página anterior"),

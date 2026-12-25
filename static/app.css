@@ -1941,6 +1941,32 @@ input[type="number"] {
   pointer-events: none;
 }
 
+/* The review image has a fixed pixel footprint calculated from its natural
+   dimensions so docking DevTools or resizing the window does not change it. */
+.occl-review .occl-frame {
+  max-width: none;
+  max-height: none;
+}
+
+.occl-review .occl-frame img {
+  max-width: 528px;
+  max-height: 520px;
+}
+
+.occl-review .occl-frame.is-sized {
+  display: block;
+  flex: 0 0 auto;
+  width: var(--occl-w);
+  height: var(--occl-h);
+}
+
+.occl-review .occl-frame.is-sized img {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+}
+
 .occl-mask {
   fill: var(--occl-mask-fill);
   fill-opacity: 0.975;
@@ -3253,7 +3279,6 @@ body {
 }
 
 .main-nav {
-  counter-reset: chapter;
   gap: 6px;
 }
 
@@ -3262,20 +3287,10 @@ body {
   letter-spacing: -0.01em;
 }
 
-.nav-link::before {
-  counter-increment: chapter;
-  content: "0" counter(chapter) " / ";
-  color: var(--muted);
-}
-
 .nav-link.is-active {
   background: var(--ink);
   color: var(--bg);
   border-bottom-color: transparent;
-}
-
-.nav-link.is-active::before {
-  color: var(--line);
 }
 
 /* The open volume */
@@ -3713,6 +3728,37 @@ body {
   color: var(--line-strong);
 }
 
+/* Occlusion review uses a fixed-size image, so stack that spread before the
+   leaves get too narrow to hold it without overflow. */
+
+@media (max-width: 1300px) {
+  :where(.book.is-occl-review) .book-spread {
+    grid-template-columns: 1fr;
+  }
+
+  :where(.book.is-occl-review) .book-spine {
+    display: none;
+  }
+
+  :where(.book.is-occl-review) .book-page.is-verso,
+  :where(.book.is-occl-review) .book-page.is-recto {
+    min-height: auto;
+    border-radius: 0;
+    border-right: none;
+    box-shadow: none;
+    padding: 20px 28px 22px;
+  }
+
+  :where(.book.is-occl-review) .book-page.is-verso {
+    border-radius: 3px 3px 0 0;
+    border-bottom: 1px solid var(--line-strong);
+  }
+
+  :where(.book.is-occl-review) .book-page.is-recto {
+    border-radius: 0 0 3px 3px;
+  }
+}
+
 /* Narrow screens: the leaves stack into successive pages */
 
 @media (max-width: 980px) {
@@ -3769,6 +3815,20 @@ body {
 
   .page-folio {
     padding-top: 14px;
+  }
+}
+
+@media (max-width: 560px) {
+  .occl-review .occl-frame.is-sized {
+    width: 100%;
+    height: auto;
+    max-width: 100%;
+  }
+
+  .occl-review .occl-frame.is-sized img {
+    width: 100%;
+    height: auto;
+    max-width: 100%;
   }
 }
 

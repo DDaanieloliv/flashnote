@@ -19,6 +19,8 @@ use crate::storage::BackupInfo;
 #[derive(Clone, Debug)]
 pub struct ImageView {
     pub url: String,
+    pub width: i64,
+    pub height: i64,
 }
 
 pub enum ReviewContent {
@@ -238,6 +240,7 @@ pub struct BookSpread {
     pub owner: Option<Html>,
     pub deck: Option<String>,
     pub single: bool,
+    pub cls: Option<&'static str>,
 }
 
 impl BookSpread {
@@ -251,6 +254,7 @@ impl BookSpread {
             owner: None,
             deck: None,
             single: false,
+            cls: None,
         }
     }
 
@@ -264,6 +268,7 @@ impl BookSpread {
             owner: None,
             deck: None,
             single: true,
+            cls: None,
         }
     }
 
@@ -279,6 +284,11 @@ impl BookSpread {
 
     pub fn with_deck(mut self, deck_id: i64) -> Self {
         self.deck = Some(deck_id.to_string());
+        self
+    }
+
+    pub fn with_class(mut self, class: &'static str) -> Self {
+        self.cls = Some(class);
         self
     }
 }
@@ -444,9 +454,15 @@ pub fn layout(
     let d_stats = nav_distance("/stats");
     let d_storage = nav_distance("/storage");
     let leaves_encoded = encode_leaves(&leaves);
+    let book_class = match (spread.single, spread.cls) {
+        (true, Some(c)) => format!("book is-single-leaf {c}"),
+        (true, None) => "book is-single-leaf".to_string(),
+        (false, Some(c)) => format!("book {c}"),
+        (false, None) => "book".to_string(),
+    };
     let book = if spread.single {
         html! {
-            div class="book is-single-leaf" data-book-leaf=("") data-book-leaves=(leaves_encoded) style=(book_style) {
+            div class=(book_class) data-book-leaf=("") data-book-leaves=(leaves_encoded) style=(book_style) {
                 (prev_edge)
                 div class="book-spread is-single" {
                     section class="book-page is-verso is-single-page" {
@@ -460,7 +476,7 @@ pub fn layout(
         }
     } else {
         html! {
-            div class="book" data-book-leaf=(slot_str) data-book-leaves=(leaves_encoded) style=(book_style) {
+            div class=(book_class) data-book-leaf=(slot_str) data-book-leaves=(leaves_encoded) style=(book_style) {
                 (prev_edge)
                 div class="book-spread" {
                     section class="book-page is-verso" {
@@ -1394,11 +1410,39 @@ pub fn note_editor_page(
 // Review
 // ---------------------------------------------------------------------------
 
+/// Fixed bounding box for the occlusion review image, in CSS pixels.
+/// Using a fixed size (instead of `vw`/`vh` or percentage limits) keeps the
+/// image stable when the viewport changes, e.g. when DevTools is docked.
+const OCCL_REVIEW_MAX_W: f64 = 528.0;
+const OCCL_REVIEW_MAX_H: f64 = 520.0;
+
+fn occl_review_size(image: &ImageView) -> Option<(u32, u32)> {
+    if image.width <= 0 || image.height <= 0 {
+        return None;
+    }
+    let scale = (OCCL_REVIEW_MAX_W / image.width as f64)
+        .min(OCCL_REVIEW_MAX_H / image.height as f64);
+    let w = (image.width as f64 * scale).round().max(1.0) as u32;
+    let h = (image.height as f64 * scale).round().max(1.0) as u32;
+    Some((w, h))
+}
+
 fn occl_frame(image: &ImageView, svg: Html) -> Html {
+    let size = occl_review_size(image);
+    let style = size
+        .map(|(w, h)| format!("--occl-w: {w}px; --occl-h: {h}px;"))
+        .unwrap_or_default();
     html! {
-        div class="occl-frame" {
-            img src=(image.url) alt="" draggable="false" {}
-            (svg)
+        @if let Some((w, h)) = size {
+            div class="occl-frame is-sized" style=(style) {
+                img src=(image.url) alt="" draggable="false" width=(w) height=(h) {}
+                (svg)
+            }
+        } @else {
+            div class="occl-frame" {
+                img src=(image.url) alt="" draggable="false" {}
+                (svg)
+            }
         }
     }
 }
@@ -1426,25 +1470,12 @@ pub fn review_page(lang: Lang, next: &str, flash: Option<&str>, data: &ReviewDat
             }
         },
         ReviewContent::Occlusion { header, image, shapes, mode, active_id, .. } => {
-            let instruction = match mode {
-                OcclusionMode::HideAllGuessOne => Some(lang.t("occl_instruction_guess_one")),
-                OcclusionMode::HideOneGuessOne => Some(lang.t("occl_instruction_hide_one")),
-                OcclusionMode::HideAllRevealAll => Some(lang.t("occl_instruction_hide_all")),
-            };
             html! {
                 section class="review-section review-question occl-review" {
-                    @if instruction.is_some() {
-                        span class="section-label" { (lang.t("review_question_label")) }
-                    }
                     @if !header.is_empty() {
                         div class="card-text occl-header" { (header) }
                     }
                     (occl_frame(image, occlusion_svg(shapes, *mode, active_id.as_deref(), show)))
-                    @if !show {
-                        @if let Some(ins) = instruction {
-                            p class="occl-instruction" { (ins) }
-                        }
-                    }
                 }
             }
         }
@@ -1506,7 +1537,7 @@ pub fn review_page(lang: Lang, next: &str, flash: Option<&str>, data: &ReviewDat
         }
         article class="review-card card book-leaf-card" data-review-card data-show-answer=(if show { "true" } else { "false" }) {
             (question)
-            @if !show {
+            @if !show && !matches!(&data.content, ReviewContent::Occlusion { .. }) {
                 div class="review-reveal" {
                     a class="btn btn-primary btn-wide" id="show-answer-btn" href=(reveal_url) {
                         (lang.t("show_answer")) kbd { "Space" }
@@ -1543,17 +1574,21 @@ pub fn review_page(lang: Lang, next: &str, flash: Option<&str>, data: &ReviewDat
         }
     } else {
         html! {
-            a class="book-unturned" href=(reveal_url) aria-label=(lang.t("book_turn_page")) {
-                span class="book-unturned-icon" aria-hidden="true" { "→" }
-                span class="book-unturned-text" { (lang.t("book_turn_page")) }
+            a class="book-unturned" href=(reveal_url) aria-label=(lang.t("review_reveal_answer")) {
+                span class="book-unturned-icon" aria-hidden="true" { "*" }
+                span class="book-unturned-text" { (lang.t("review_reveal_answer")) }
                 span class="key-hint" { (lang.t("review_keyboard_hint_question")) }
             }
         }
     };
 
     let chapter = format!("{} · {}", lang.t("review_label"), data.deck_name);
-    layout(lang, &chapter, "decks", next, flash,
-        BookSpread::spread(chapter.clone(), ("09", "10"), left, right).with_deck(data.deck_id))
+    let mut spread = BookSpread::spread(chapter.clone(), ("09", "10"), left, right)
+        .with_deck(data.deck_id);
+    if matches!(&data.content, ReviewContent::Occlusion { .. }) {
+        spread = spread.with_class("is-occl-review");
+    }
+    layout(lang, &chapter, "decks", next, flash, spread)
 }
 
 pub fn done_page(lang: Lang, next: &str, flash: Option<&str>, data: &DoneData) -> Html {
