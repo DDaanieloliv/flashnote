@@ -72,8 +72,7 @@
   --stage-bg: #0f172a;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
+:root[data-theme="dark"] {
     --bg: #0e1015;
     --bg-decor: radial-gradient(1100px 520px at 12% -12%, #241f52 0%, transparent 62%),
       radial-gradient(900px 480px at 100% 0%, #3a2412 0%, transparent 55%);
@@ -134,7 +133,70 @@
     --occl-mask-fill: #0b1020;
     --stage-bg: #070b14;
   }
-}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+      --bg: #0e1015;
+      --bg-decor: radial-gradient(1100px 520px at 12% -12%, #241f52 0%, transparent 62%),
+        radial-gradient(900px 480px at 100% 0%, #3a2412 0%, transparent 55%);
+      --surface: #161922;
+      --surface-2: #1c2029;
+      --surface-3: #232834;
+      --ink: #f2efe8;
+      --ink-2: #c3bdb2;
+      --muted: #938c80;
+      --line: #2a2f3b;
+      --line-strong: #3b4252;
+      --input-bg: #11141c;
+      --accent: #8b8cf8;
+      --accent-strong: #a5a6ff;
+      --accent-soft: #221f4a;
+      --accent-ink: #c9c9ff;
+      --accent-line: #3d3880;
+      --accent-ring: rgba(139, 140, 248, 0.32);
+  
+      --new: #7fb0ff;
+      --new-soft: #14243f;
+      --new-line: #27446f;
+      --learning: #f3b25c;
+      --learning-soft: #32230f;
+      --learning-line: #5b4020;
+      --due: #56d3a6;
+      --due-soft: #102b23;
+      --due-line: #1f4f41;
+  
+      --again: #f08c8c;
+      --again-soft: #2f1517;
+      --again-line: #5c2c30;
+      --again-ink: #ffc2c2;
+      --hard: #f3b25c;
+      --hard-soft: #32230f;
+      --hard-line: #5b4020;
+      --hard-ink: #ffd9a8;
+      --good: #56d3a6;
+      --good-soft: #102b23;
+      --good-line: #1f4f41;
+      --good-ink: #b5f1db;
+      --easy: #7fb0ff;
+      --easy-soft: #14243f;
+      --easy-line: #27446f;
+      --easy-ink: #c7ddff;
+  
+      --ok: #56d3a6;
+      --ok-soft: #102b23;
+      --ok-line: #1f4f41;
+      --danger: #f08c8c;
+      --danger-soft: #2f1517;
+      --danger-line: #5c2c30;
+  
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+      --shadow-md: 0 18px 40px -22px rgba(0, 0, 0, 0.75), 0 3px 10px rgba(0, 0, 0, 0.35);
+  
+      --topbar-bg: rgba(22, 25, 34, 0.86);
+      --occl-mask-fill: #0b1020;
+      --stage-bg: #070b14;
+    }
+  }
 
 *,
 *::before,
@@ -280,11 +342,67 @@ h3 {
   color: var(--accent-ink);
 }
 
+.topbar-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.topbar-actions .lang-switch {
+  margin-left: 0;
+}
+
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.theme-toggle:hover {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.theme-toggle:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.theme-toggle .theme-icon-sun,
+.theme-toggle .theme-label-light {
+  display: none;
+}
+
+:root[data-theme="dark"] .theme-toggle .theme-icon-sun,
+:root[data-theme="dark"] .theme-toggle .theme-label-light {
+  display: inline-block;
+}
+
+:root[data-theme="dark"] .theme-toggle .theme-icon-moon,
+:root[data-theme="dark"] .theme-toggle .theme-label-dark {
+  display: none;
+}
+
 .lang-switch {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  height: 28px;
   padding: 3px;
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -1949,8 +2067,8 @@ input[type="number"] {
 }
 
 .occl-review .occl-frame img {
-  max-width: 590px;
-  max-height: 620px;
+  max-width: 613px;
+  max-height: 760px;
 }
 
 .occl-review .occl-frame.is-sized {
@@ -1965,6 +2083,28 @@ input[type="number"] {
   height: 100%;
   max-width: none;
   max-height: none;
+}
+
+/* Occlusion review: question + statuses now sit above the reveal control */
+.occl-review-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 14px;
+  text-align: center;
+}
+
+.occl-review-meta .undo-form {
+  margin: 0;
+}
+
+.occl-left-top {
+  margin-bottom: 4px;
+}
+
+.occl-left-top .crumb {
+  margin-bottom: 0;
 }
 
 .occl-mask {
@@ -2508,8 +2648,7 @@ input[type="number"] {
     Menlo, Consolas, "Liberation Mono", monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
+:root[data-theme="dark"] {
     color-scheme: dark;
     --bg: #1f1f1f;
     --bg-decor: linear-gradient(90deg, rgba(236, 236, 236, 0.04) 1px, transparent 1px),
@@ -2566,7 +2705,66 @@ input[type="number"] {
     --occl-mask-fill: #111111;
     --stage-bg: #141414;
   }
-}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+      color-scheme: dark;
+      --bg: #1f1f1f;
+      --bg-decor: linear-gradient(90deg, rgba(236, 236, 236, 0.04) 1px, transparent 1px),
+        linear-gradient(rgba(236, 236, 236, 0.04) 1px, transparent 1px);
+      --surface: #262626;
+      --surface-2: #2c2c2c;
+      --surface-3: #343434;
+      --ink: #ececec;
+      --ink-2: #c7c7c7;
+      --muted: #8a8a8a;
+      --line: #3d3d3d;
+      --line-strong: #6f6f6f;
+      --input-bg: #222222;
+      --rule: #4d4d4d;
+  
+      --accent: #ececec;
+      --accent-strong: #ffffff;
+      --accent-soft: #343434;
+      --accent-ink: #ececec;
+      --accent-line: #4d4d4d;
+      --accent-ring: rgba(236, 236, 236, 0.24);
+  
+      --new: #8a8a8a;
+      --new-soft: #2c2c2c;
+      --new-line: #4d4d4d;
+      --learning: #c7c7c7;
+      --learning-soft: #2f2f2f;
+      --learning-line: #4d4d4d;
+      --due: #ececec;
+      --due-soft: #343434;
+      --due-line: #6f6f6f;
+  
+      --again-soft: #ececec;
+      --again-line: #ececec;
+      --again-ink: #1f1f1f;
+      --hard-soft: #bdbdbd;
+      --hard-line: #bdbdbd;
+      --hard-ink: #1f1f1f;
+      --good-soft: #5a5a5a;
+      --good-line: #8a8a8a;
+      --good-ink: #ececec;
+      --easy-soft: #333333;
+      --easy-line: #8a8a8a;
+      --easy-ink: #ececec;
+  
+      --ok: #ececec;
+      --ok-soft: #343434;
+      --ok-line: #4d4d4d;
+      --danger: #ececec;
+      --danger-soft: #343434;
+      --danger-line: #6f6f6f;
+  
+      --topbar-bg: rgba(31, 31, 31, 0.92);
+      --occl-mask-fill: #111111;
+      --stage-bg: #141414;
+    }
+  }
 
 body {
   background-color: var(--bg);
@@ -2663,6 +2861,12 @@ body {
 }
 
 .lang-switch {
+  border-radius: 4px;
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+
+.theme-toggle {
   border-radius: 4px;
   background: var(--surface-2);
   border-color: var(--line);
@@ -3248,8 +3452,7 @@ input[type="file"] {
   --edge-texture: repeating-linear-gradient(90deg, #e4dfda 0 1px, #cccccc 1px 2px, #ccc8c4 2px 3px);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
+:root[data-theme="dark"] {
     --desk-bg: #1f1f1f;
     --desk-rule: rgba(236, 236, 236, 0.04);
     --book-edge: #4d4d4d;
@@ -3257,8 +3460,21 @@ input[type="file"] {
     --page-shadow: rgba(0, 0, 0, 0.55);
     --gutter-shadow: rgba(0, 0, 0, 0.55);
     --page-rule: rgba(236, 236, 236, 0.035);
+    --edge-texture: repeating-linear-gradient(90deg, #4b4b4b 0 1px, #333333 1px 2px, #292929 2px 3px);
   }
-}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+      --desk-bg: #1f1f1f;
+      --desk-rule: rgba(236, 236, 236, 0.04);
+      --book-edge: #4d4d4d;
+      --book-edge-2: #303030;
+      --page-shadow: rgba(0, 0, 0, 0.55);
+      --gutter-shadow: rgba(0, 0, 0, 0.55);
+      --page-rule: rgba(236, 236, 236, 0.035);
+      --edge-texture: repeating-linear-gradient(90deg, #4b4b4b 0 1px, #333333 1px 2px, #292929 2px 3px);
+    }
+  }
 
 body {
   background-color: var(--desk-bg);
@@ -3728,6 +3944,16 @@ body {
   color: var(--line-strong);
 }
 
+/* On the desktop spread, let the occlusion image span nearly the full page
+   width (the running head keeps its normal page padding). */
+@media (min-width: 1301px) {
+  .book.is-occl-review .occl-review-card {
+    margin-left: -32px;
+    margin-right: -42px;
+    padding-top: 4px;
+  }
+}
+
 /* Occlusion review uses a fixed-size image, so stack that spread before the
    leaves get too narrow to hold it without overflow. */
 
@@ -3818,7 +4044,7 @@ body {
   }
 }
 
-@media (max-width: 560px) {
+@media (max-width: 700px) {
   .occl-review .occl-frame.is-sized {
     width: 100%;
     height: auto;

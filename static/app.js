@@ -272,6 +272,34 @@
   }
 
   /* ------------------------------------------------------------------ *
+   * Light / dark theme toggle
+   * ------------------------------------------------------------------ */
+
+  function initTheme() {
+    var root = document.documentElement;
+    var btn = document.querySelector("[data-theme-toggle]");
+    if (!btn) return;
+
+    function currentTheme() {
+      return root.getAttribute("data-theme") === "dark" ? "dark" : "light";
+    }
+
+    function sync() {
+      btn.setAttribute("aria-pressed", currentTheme() === "dark" ? "true" : "false");
+    }
+
+    sync();
+    btn.addEventListener("click", function () {
+      var next = currentTheme() === "dark" ? "light" : "dark";
+      root.setAttribute("data-theme", next);
+      try {
+        localStorage.setItem("fn-theme", next);
+      } catch (err) {}
+      sync();
+    });
+  }
+
+  /* ------------------------------------------------------------------ *
    * BookReader-style leaf edges + 2-up page-turn animation
    * ------------------------------------------------------------------ */
 
@@ -558,6 +586,7 @@
   function init() {
     var fields = document.querySelectorAll("[data-image-field]");
     for (var i = 0; i < fields.length; i++) initImageField(fields[i]);
+    initTheme();
     initReview();
     initBookTurns();
   }

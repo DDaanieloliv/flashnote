@@ -509,6 +509,7 @@ pub fn layout(
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (title) " · FlashNote" }
+                script { (Html::from_already_escaped("(function(){var t='light';try{var s=localStorage.getItem('fn-theme');if(s==='dark'||s==='light'){t=s;}else if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches){t='dark';}}catch(e){}document.documentElement.setAttribute('data-theme',t);})();".to_string())) }
                 link rel="stylesheet" href="/static/app.css";
                 link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231f1f1f'/%3E%3Cpath d='M8 9h16M8 16h16M8 23h10' stroke='%23ececec' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E";
                 script { (Html::from_already_escaped(format!("window.FN_I18N = {};", js_i18n(lang)))) }
@@ -531,10 +532,23 @@ pub fn layout(
                             a href="/stats" class=(if active == "stats" { "nav-link is-active" } else { "nav-link" }) data-turn-distance=(d_stats) { (lang.t("nav_stats")) }
                             a href="/storage" class=(if active == "storage" { "nav-link is-active" } else { "nav-link" }) data-turn-distance=(d_storage) { (lang.t("nav_storage")) }
                         }
-                        div class="lang-switch" aria-label=(lang.t("lang_label")) {
-                            a href=(format!("/lang/en?next={}", next_enc)) class=(if lang == Lang::En { "lang-link is-active" } else { "lang-link" }) lang="en" { "EN" }
-                            span class="lang-sep" { "/" }
-                            a href=(format!("/lang/pt?next={}", next_enc)) class=(if lang == Lang::Pt { "lang-link is-active" } else { "lang-link" }) lang="pt-BR" { "PT" }
+                        div class="topbar-actions" {
+                            button class="theme-toggle" type="button" data-theme-toggle aria-label=(lang.t("theme_toggle_hint")) title=(lang.t("theme_toggle_hint")) aria-pressed="false" {
+                                svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" {
+                                    path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z" {}
+                                }
+                                svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" {
+                                    circle cx="12" cy="12" r="4" {}
+                                    path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" {}
+                                }
+                                span class="theme-toggle-label theme-label-dark" { (lang.t("theme_dark")) }
+                                span class="theme-toggle-label theme-label-light" { (lang.t("theme_light")) }
+                            }
+                            div class="lang-switch" aria-label=(lang.t("lang_label")) {
+                                a href=(format!("/lang/en?next={}", next_enc)) class=(if lang == Lang::En { "lang-link is-active" } else { "lang-link" }) lang="en" { "EN" }
+                                span class="lang-sep" { "/" }
+                                a href=(format!("/lang/pt?next={}", next_enc)) class=(if lang == Lang::Pt { "lang-link is-active" } else { "lang-link" }) lang="pt-BR" { "PT" }
+                            }
                         }
                     }
                 }
@@ -1413,8 +1427,8 @@ pub fn note_editor_page(
 /// Fixed bounding box for the occlusion review image, in CSS pixels.
 /// Using a fixed size (instead of `vw`/`vh` or percentage limits) keeps the
 /// image stable when the viewport changes, e.g. when DevTools is docked.
-const OCCL_REVIEW_MAX_W: f64 = 590.0;
-const OCCL_REVIEW_MAX_H: f64 = 620.0;
+const OCCL_REVIEW_MAX_W: f64 = 613.0;
+const OCCL_REVIEW_MAX_H: f64 = 760.0;
 
 fn occl_review_size(image: &ImageView) -> Option<(u32, u32)> {
     if image.width <= 0 || image.height <= 0 {
@@ -1450,6 +1464,7 @@ fn occl_frame(image: &ImageView, svg: Html) -> Html {
 pub fn review_page(lang: Lang, next: &str, flash: Option<&str>, data: &ReviewData) -> Html {
     let show = data.show_answer;
     let reveal_url = format!("/review/{}?show=1", data.card_id);
+    let is_occlusion = matches!(&data.content, ReviewContent::Occlusion { .. });
 
     let question = match &data.content {
         ReviewContent::Basic { front, .. } => html! {
@@ -1469,12 +1484,9 @@ pub fn review_page(lang: Lang, next: &str, flash: Option<&str>, data: &ReviewDat
                 }
             }
         },
-        ReviewContent::Occlusion { header, image, shapes, mode, active_id, .. } => {
+        ReviewContent::Occlusion { image, shapes, mode, active_id, .. } => {
             html! {
                 section class="review-section review-question occl-review" {
-                    @if !header.is_empty() {
-                        div class="card-text occl-header" { (header) }
-                    }
                     (occl_frame(image, occlusion_svg(shapes, *mode, active_id.as_deref(), show)))
                 }
             }
@@ -1513,7 +1525,41 @@ pub fn review_page(lang: Lang, next: &str, flash: Option<&str>, data: &ReviewDat
         }
     };
 
-    let left = html! {
+    let occlusion_meta = match &data.content {
+        ReviewContent::Occlusion { header, .. } => Some(html! {
+            div class="occl-review-meta" {
+                @if !header.is_empty() {
+                    div class="card-text occl-header" { (header) }
+                }
+                div class="badge-row compact" {
+                    span class="badge badge-new" { span class="badge-dot" {} (lang.t("badge_new")) strong { (data.counts.new_available) } }
+                    span class="badge badge-learning" { span class="badge-dot" {} (lang.t("badge_learning")) strong { (data.counts.learning_due) } }
+                    span class="badge badge-due" { span class="badge-dot" {} (lang.t("badge_due")) strong { (data.counts.review_due) } }
+                }
+                @if data.can_undo {
+                    form method="post" action="/review/undo" class="undo-form" data-undo-form {
+                        input type="hidden" name="next" value=(next);
+                        button class="btn btn-ghost btn-sm" type="submit" title=(lang.t("review_undo_hint")) {
+                            (tool_icon("undo")) span { (lang.t("review_undo")) } kbd { "U" }
+                        }
+                    }
+                }
+            }
+        }),
+        _ => None,
+    };
+
+    let left = if is_occlusion {
+        html! {
+            div class="review-top occl-left-top" {
+                a class="crumb" href=(format!("/decks/{}", data.deck_id)) { "← " (data.deck_name) }
+            }
+            article class="review-card card book-leaf-card occl-review-card" data-review-card data-show-answer=(if show { "true" } else { "false" }) {
+                (question)
+            }
+        }
+    } else {
+        html! {
         div class="review-top" {
             div class="review-nav" {
                 a class="crumb" href=(format!("/decks/{}", data.deck_id)) { "← " (data.deck_name) }
@@ -1546,10 +1592,14 @@ pub fn review_page(lang: Lang, next: &str, flash: Option<&str>, data: &ReviewDat
                 }
             }
         }
+        }
     };
 
     let right = if show {
         html! {
+            @if let Some(meta) = occlusion_meta {
+                (meta)
+            }
             article class="review-card card book-leaf-card" {
                 (answer)
                 form method="post" action=(format!("/review/{}/answer", data.card_id)) id="rating-form" class="rating-form" {
@@ -1574,6 +1624,9 @@ pub fn review_page(lang: Lang, next: &str, flash: Option<&str>, data: &ReviewDat
         }
     } else {
         html! {
+            @if let Some(meta) = occlusion_meta {
+                (meta)
+            }
             a class="book-unturned" href=(reveal_url) aria-label=(lang.t("review_reveal_answer")) {
                 span class="book-unturned-icon" aria-hidden="true" { "*" }
                 span class="book-unturned-text" { (lang.t("review_reveal_answer")) }
