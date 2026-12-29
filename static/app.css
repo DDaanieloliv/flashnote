@@ -2091,23 +2091,26 @@ input[type="number"] {
   pointer-events: none;
 }
 
-/* The review image has a fixed pixel footprint calculated from its natural
-   dimensions so docking DevTools or resizing the window does not change it. */
+/* The review image keeps its natural aspect ratio and is fitted inside the
+   available page area without cropping or distorting any part of the image. */
 .occl-review .occl-frame {
-  max-width: none;
+  max-width: 100%;
   max-height: none;
 }
 
 .occl-review .occl-frame img {
-  max-width: 613px;
-  max-height: 760px;
+  max-width: 100%;
+  max-height: none;
 }
 
 .occl-review .occl-frame.is-sized {
   display: block;
   flex: 0 0 auto;
-  width: var(--occl-w);
-  height: var(--occl-h);
+  /* Stacked layouts: fit the page width and cap height while keeping ratio. */
+  width: min(100%, 613px, calc(min(760px, 76vh) * var(--occl-ratio)));
+  height: auto;
+  max-width: 100%;
+  aspect-ratio: var(--occl-ratio);
 }
 
 .occl-review .occl-frame.is-sized img {
@@ -2404,7 +2407,7 @@ input[type="number"] {
 }
 
 .storage-backups-panel .table-wrap {
-  max-height: min(400px, 52vh);
+  max-height: min(388px, 50vh);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -3687,6 +3690,11 @@ body {
   background-attachment: local;
 }
 
+.book-page {
+  /* Match the /decks spread height, including its capped deck-list scroll area. */
+  height: clamp(720px, calc(213px + 70vh), 813px);
+}
+
 .book-page.is-verso {
   border-radius: 3px 0 0 3px;
   padding-left: 38px;
@@ -3758,6 +3766,9 @@ body {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .page-body > :last-child {
@@ -3988,13 +3999,114 @@ body {
   color: var(--line-strong);
 }
 
+/* Review cards with images: let the image area fill whatever height remains
+   on the page after labels/text/reveal/rating controls, and fit the whole
+   image inside it. */
+@media (min-width: 981px) {
+  .book.is-review .review-card.has-image {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .book.is-review .review-card.has-image > .review-section {
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 0;
+  }
+
+  .book.is-review .review-card.has-image > .review-section > :not(.card-image):not(.occl-frame) {
+    flex: 0 0 auto;
+  }
+
+  .book.is-review .review-card.has-image .card-image {
+    display: flex;
+    flex: 1 1 0;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    max-width: 100%;
+    min-height: 0;
+  }
+
+  .book.is-review .review-card.has-image .card-image img {
+    width: auto;
+    height: auto;
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+  }
+
+  /* Left-page Image Q&A: widen only the image area into the page margins.
+     The image gets a little more room while the header, labels, question,
+     reveal control and folio stay exactly where they are. */
+  .book.is-review:not(.is-occl-review).has-left-image .book-page.is-verso .page-body {
+    margin-left: -35px;
+    margin-right: -45px;
+  }
+
+  .book.is-review:not(.is-occl-review).has-left-image .book-page.is-verso .review-top,
+  .book.is-review:not(.is-occl-review).has-left-image .book-page.is-verso .review-card {
+    margin-left: 35px;
+    margin-right: 45px;
+  }
+
+  .book.is-review:not(.is-occl-review).has-left-image .book-page.is-verso .review-card.has-image .card-image {
+    width: calc(100% + 80px);
+    max-width: none;
+    margin-left: -35px;
+    margin-right: -45px;
+    margin-top: -8px;
+  }
+
+  .book.is-review:not(.is-occl-review).has-left-image .book-page.is-verso .review-card.has-image[data-show-answer="false"] .review-reveal {
+    margin-top: 14px;
+  }
+
+  .book.is-review:not(.is-occl-review).has-left-image.is-answer-shown .book-page.is-verso .page-folio {
+    padding-top: 8px;
+  }
+}
+
 /* On the desktop spread, let the occlusion image span nearly the full page
    width (the running head keeps its normal page padding). */
 @media (min-width: 1301px) {
+  /* Widen the scroll area instead of the card so the near-full-width image
+     stays inside the page without creating horizontal overflow. */
+  .book.is-occl-review .book-page.is-verso .page-body {
+    margin-left: -35px;
+    margin-right: -45px;
+  }
+
+  .book.is-occl-review .book-page.is-verso .review-top {
+    margin-left: 35px;
+    margin-right: 45px;
+  }
+
+  .book.is-occl-review .book-page.is-verso .occl-left-top {
+    margin-bottom: 4px;
+  }
+
   .book.is-occl-review .occl-review-card {
-    margin-left: -32px;
-    margin-right: -42px;
     padding-top: 4px;
+  }
+
+  .book.is-occl-review .book-page.is-verso .page-folio {
+    padding-top: 8px;
+  }
+
+  .book.is-review .review-card.has-image .occl-review {
+    container-type: size;
+    justify-content: center;
+  }
+
+  .book.is-review .review-card.has-image .occl-review .occl-frame.is-sized {
+    width: min(100cqw, calc(100cqh * var(--occl-ratio)));
+    height: auto;
+    max-width: 100%;
+    max-height: 100%;
+    aspect-ratio: var(--occl-ratio);
   }
 }
 
@@ -4012,11 +4124,17 @@ body {
 
   :where(.book.is-occl-review) .book-page.is-verso,
   :where(.book.is-occl-review) .book-page.is-recto {
+    height: auto;
     min-height: auto;
     border-radius: 0;
     border-right: none;
     box-shadow: none;
     padding: 20px 28px 22px;
+  }
+
+  :where(.book.is-occl-review) .page-body {
+    overflow-y: visible;
+    min-height: auto;
   }
 
   :where(.book.is-occl-review) .book-page.is-verso {
@@ -4058,11 +4176,17 @@ body {
   .book-page.is-recto,
   .book-page.is-single-page,
   .book-plate {
+    height: auto;
     min-height: auto;
     border-radius: 0;
     border-right: none;
     box-shadow: none;
     padding: 20px 28px 22px;
+  }
+
+  .book-page .page-body {
+    overflow-y: visible;
+    min-height: auto;
   }
 
   .book-page.is-verso {
@@ -4085,20 +4209,6 @@ body {
 
   .page-folio {
     padding-top: 14px;
-  }
-}
-
-@media (max-width: 700px) {
-  .occl-review .occl-frame.is-sized {
-    width: 100%;
-    height: auto;
-    max-width: 100%;
-  }
-
-  .occl-review .occl-frame.is-sized img {
-    width: 100%;
-    height: auto;
-    max-width: 100%;
   }
 }
 

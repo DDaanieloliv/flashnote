@@ -1785,32 +1785,19 @@ pub fn note_editor_page(
 // Review
 // ---------------------------------------------------------------------------
 
-/// Fixed bounding box for the occlusion review image, in CSS pixels.
-/// Using a fixed size (instead of `vw`/`vh` or percentage limits) keeps the
-/// image stable when the viewport changes, e.g. when DevTools is docked.
-const OCCL_REVIEW_MAX_W: f64 = 613.0;
-const OCCL_REVIEW_MAX_H: f64 = 760.0;
-
-fn occl_review_size(image: &ImageView) -> Option<(u32, u32)> {
-    if image.width <= 0 || image.height <= 0 {
-        return None;
-    }
-    let scale = (OCCL_REVIEW_MAX_W / image.width as f64)
-        .min(OCCL_REVIEW_MAX_H / image.height as f64);
-    let w = (image.width as f64 * scale).round().max(1.0) as u32;
-    let h = (image.height as f64 * scale).round().max(1.0) as u32;
-    Some((w, h))
-}
-
 fn occl_frame(image: &ImageView, svg: Html) -> Html {
-    let size = occl_review_size(image);
-    let style = size
-        .map(|(w, h)| format!("--occl-w: {w}px; --occl-h: {h}px;"))
+    let ratio = if image.width > 0 && image.height > 0 {
+        Some(image.width as f64 / image.height as f64)
+    } else {
+        None
+    };
+    let style = ratio
+        .map(|r| format!("--occl-ratio: {r:.6};"))
         .unwrap_or_default();
     html! {
-        @if let Some((w, h)) = size {
+        @if let Some(_) = ratio {
             div class="occl-frame is-sized" style=(style) {
-                img src=(image.url) alt="" draggable="false" width=(w) height=(h) {}
+                img src=(image.url) alt="" draggable="false" width=(image.width) height=(image.height) {}
                 (svg)
             }
         } @else {
@@ -1826,6 +1813,14 @@ pub fn review_page(lang: Lang, next: &str, flash: Option<&str>, data: &ReviewDat
     let show = data.show_answer;
     let reveal_url = format!("/review/{}?show=1", data.card_id);
     let is_occlusion = matches!(&data.content, ReviewContent::Occlusion { .. });
+    let question_has_image = matches!(
+        &data.content,
+        ReviewContent::ImageQa { question_image: Some(_), .. }
+    );
+    let answer_has_image = matches!(
+        &data.content,
+        ReviewContent::ImageQa { answer_image: Some(_), .. }
+    );
 
     let question = match &data.content {
         ReviewContent::Basic { front, .. } => html! {
@@ -1915,7 +1910,7 @@ pub fn review_page(lang: Lang, next: &str, flash: Option<&str>, data: &ReviewDat
             div class="review-top occl-left-top" {
                 a class="crumb" href=(format!("/decks/{}", data.deck_id)) { "← " (data.deck_name) }
             }
-            article class="review-card card book-leaf-card occl-review-card" data-review-card data-show-answer=(if show { "true" } else { "false" }) {
+            article class="review-card card book-leaf-card occl-review-card has-image" data-review-card data-show-answer=(if show { "true" } else { "false" }) {
                 (question)
             }
         }
@@ -1942,7 +1937,7 @@ pub fn review_page(lang: Lang, next: &str, flash: Option<&str>, data: &ReviewDat
                 a class="btn btn-ghost btn-sm" href=(format!("/decks/{}", data.deck_id)) { (lang.t("back_to_deck")) }
             }
         }
-        article class="review-card card book-leaf-card" data-review-card data-show-answer=(if show { "true" } else { "false" }) {
+        article class=(if question_has_image { "review-card card book-leaf-card has-image" } else { "review-card card book-leaf-card" }) data-review-card data-show-answer=(if show { "true" } else { "false" }) {
             (question)
             @if !show && !matches!(&data.content, ReviewContent::Occlusion { .. }) {
                 div class="review-reveal" {
@@ -1961,7 +1956,7 @@ pub fn review_page(lang: Lang, next: &str, flash: Option<&str>, data: &ReviewDat
             @if let Some(meta) = occlusion_meta {
                 (meta)
             }
-            article class="review-card card book-leaf-card" {
+            article class=(if answer_has_image { "review-card card book-leaf-card has-image" } else { "review-card card book-leaf-card" }) {
                 (answer)
                 form method="post" action=(format!("/review/{}/answer", data.card_id)) id="rating-form" class="rating-form" {
                     div class="rating-row" {
@@ -1997,11 +1992,15 @@ pub fn review_page(lang: Lang, next: &str, flash: Option<&str>, data: &ReviewDat
     };
 
     let chapter = format!("{} · {}", lang.t("review_label"), data.deck_name);
-    let mut spread = BookSpread::spread(chapter.clone(), ("09", "10"), left, right)
-        .with_deck(data.deck_id);
-    if matches!(&data.content, ReviewContent::Occlusion { .. }) {
-        spread = spread.with_class("is-occl-review");
-    }
+    let spread_cls = match (is_occlusion, question_has_image, show) {
+        (true, _, _) => "is-review is-occl-review has-left-image",
+        (false, true, true) => "is-review has-left-image is-answer-shown",
+        (false, true, false) => "is-review has-left-image",
+        (false, false, _) => "is-review",
+    };
+    let spread = BookSpread::spread(chapter.clone(), ("09", "10"), left, right)
+        .with_deck(data.deck_id)
+        .with_class(spread_cls);
     layout(lang, &chapter, "decks", next, flash, spread)
 }
 
