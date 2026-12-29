@@ -418,6 +418,80 @@ pub async fn deck_detail(
     )
 }
 
+fn viewer_content(conn: &Connection, note: &Note) -> views::NoteViewerContent {
+    match note.content() {
+        Some(NoteContent::Basic(f)) => views::NoteViewerContent::Basic {
+            front: f.front,
+            back: f.back,
+        },
+        Some(NoteContent::ImageQa(f)) => views::NoteViewerContent::ImageQa {
+            question: f.question,
+            question_image: lookup_media(conn, f.question_image.as_deref().unwrap_or("")),
+            answer: f.answer,
+            answer_image: lookup_media(conn, f.answer_image.as_deref().unwrap_or("")),
+        },
+        Some(NoteContent::Occlusion(f)) => views::NoteViewerContent::Occlusion {
+            header: f.header,
+            extra: f.extra,
+            image: lookup_media(conn, &f.image_id),
+            mode: f.mode,
+            shape_count: f.shapes.len(),
+        },
+        None => views::NoteViewerContent::Raw(note.fields_json.clone()),
+    }
+}
+
+pub async fn deck_notes(
+    State(state): State<AppState>,
+    Path(deck_id): Path<i64>,
+    headers: HeaderMap,
+    OriginalUri(uri): OriginalUri,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Response, AppError> {
+    let lang = Lang::from_headers(&headers);
+    let next = current_next(&uri);
+    let flash = flash_from(&q);
+    let conn = state.db.lock();
+    let deck = db::get_deck(&conn, deck_id)
+        .map_err(|e| AppError::db(lang, &next, e))?
+        .ok_or_else(|| AppError::not_found(lang, &next, "err_deck_not_found"))?;
+    let ids = db::list_note_ids(&conn, deck_id)
+        .map_err(|e| AppError::db(lang, &next, e))?;
+    let total = ids.len();
+    let requested = q.get("note").and_then(|s| s.trim().parse::<i64>().ok());
+    let index = requested
+        .and_then(|id| ids.iter().position(|x| *x == id))
+        .unwrap_or(0);
+
+    let (note, content, card_count, prev_id, next_id, position) = if total == 0 {
+        (None, None, 0, None, None, 0)
+    } else {
+        let note_id = ids[index];
+        let note = db::get_note(&conn, note_id)
+            .map_err(|e| AppError::db(lang, &next, e))?
+            .ok_or_else(|| AppError::not_found(lang, &next, "err_note_not_found"))?;
+        let content = viewer_content(&conn, &note);
+        let card_count = db::list_cards_for_note(&conn, note_id)
+            .map_err(|e| AppError::db(lang, &next, e))?
+            .len() as i64;
+        let prev_id = if index > 0 { Some(ids[index - 1]) } else { None };
+        let next_id = if index + 1 < total { Some(ids[index + 1]) } else { None };
+        (Some(note), Some(content), card_count, prev_id, next_id, index + 1)
+    };
+
+    let data = views::NoteViewerData {
+        deck,
+        total,
+        position,
+        note,
+        content,
+        card_count,
+        prev_id,
+        next_id,
+    };
+    Ok(html_response(views::deck_notes_page(lang, &next, flash, &data)))
+}
+
 pub async fn update_deck(
     State(state): State<AppState>,
     Path(deck_id): Path<i64>,
@@ -1262,6 +1336,156 @@ pub async fn upload_media(
 }
 
 // ---------------------------------------------------------------------------
+// Note image downloads
+// ---------------------------------------------------------------------------
+
+fn content_disposition(filename: &str) -> String {
+    let mut ascii = String::new();
+    for ch in filename.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | ' ' | '(' | ')') {
+            ascii.push(ch);
+        } else {
+            ascii.push('_');
+        }
+    }
+    let ascii = ascii
+        .trim()
+        .trim_matches('.')
+        .trim()
+        .chars()
+        .take(120)
+        .collect::<String>();
+    let ascii = if ascii.is_empty() { "download".to_string() } else { ascii };
+    let mut encoded = String::new();
+    for b in filename.trim().as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                encoded.push(*b as char)
+            }
+            _ => encoded.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    if encoded.is_empty() {
+        encoded.push_str(&ascii);
+    }
+    format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+}
+
+fn note_image_filename(media: &Media, occluded: bool) -> String {
+    let raw = if media.original_name.trim().is_empty() {
+        media.filename.as_str()
+    } else {
+        media.original_name.as_str()
+    };
+    let raw = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
+    let mut name = if raw.is_empty() {
+        format!("image-{}", media.id)
+    } else {
+        raw.to_string()
+    };
+    if occluded {
+        let stem = name
+            .rsplit_once('.')
+            .filter(|(s, e)| !s.is_empty() && !e.is_empty())
+            .map(|(s, _)| s.to_string())
+            .unwrap_or_else(|| name.clone());
+        name = format!("{stem}-occluded.png");
+    }
+    name.chars().filter(|c| !c.is_control()).collect()
+}
+
+pub async fn download_note_image(
+    State(state): State<AppState>,
+    Path(note_id): Path<i64>,
+    headers: HeaderMap,
+    OriginalUri(uri): OriginalUri,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Response, AppError> {
+    let lang = Lang::from_headers(&headers);
+    let next = current_next(&uri);
+    let slot = q.get("slot").map(String::as_str).unwrap_or("");
+    let want_occluded = matches!(
+        q.get("occluded").map(String::as_str),
+        Some("1") | Some("true")
+    );
+
+    let (media, occl_shapes) = {
+        let conn = state.db.lock();
+        let note = db::get_note(&conn, note_id)
+            .map_err(|e| AppError::db(lang, &next, e))?
+            .ok_or_else(|| AppError::not_found(lang, &next, "err_note_not_found"))?;
+        let content = note
+            .content()
+            .ok_or_else(|| AppError::not_found(lang, &next, "err_media_not_found"))?;
+        let (media_id, shapes) = match content {
+            NoteContent::ImageQa(f) => {
+                let id = match slot {
+                    "answer" => f.answer_image,
+                    _ => f.question_image,
+                };
+                (id.unwrap_or_default(), None)
+            }
+            NoteContent::Occlusion(f) => (f.image_id, Some(f.shapes)),
+            _ => (String::new(), None),
+        };
+        let media = db::get_media(&conn, media_id.trim())
+            .map_err(|e| AppError::db(lang, &next, e))?
+            .ok_or_else(|| AppError::not_found(lang, &next, "err_media_not_found"))?;
+        (media, shapes)
+    };
+
+    let path = state.media_dir.join(&media.filename);
+    let original = std::fs::read(&path)
+        .map_err(|_| AppError::not_found(lang, &next, "err_media_not_found"))?;
+
+    let render_occluded = want_occluded
+        && occl_shapes
+            .as_ref()
+            .map(|shapes| !shapes.is_empty())
+            .unwrap_or(false);
+    let (bytes, content_type, filename) = if render_occluded {
+        let shapes = occl_shapes.unwrap_or_default();
+        let png = crate::media_render::render_occluded_png(&original, &shapes).map_err(|e| {
+            eprintln!("[flashnote] occlusion image render failed: {e}");
+            AppError::msg(
+                lang,
+                &next,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "err_download_failed",
+            )
+        })?;
+        (
+            png,
+            "image/png".to_string(),
+            note_image_filename(&media, true),
+        )
+    } else {
+        let mime = media.mime.trim();
+        let content_type = if mime.is_empty() {
+            "application/octet-stream".to_string()
+        } else {
+            mime.to_string()
+        };
+        (original, content_type, note_image_filename(&media, false))
+    };
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_DISPOSITION, content_disposition(&filename))
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(bytes))
+        .map_err(|_| {
+            AppError::msg(
+                lang,
+                &next,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "err_download_failed",
+            )
+        })
+}
+
+// ---------------------------------------------------------------------------
 // Storage, backups and cloud sync
 // ---------------------------------------------------------------------------
 
@@ -1445,6 +1669,43 @@ pub async fn download_backup(
         .map_err(|e| AppError::storage(lang, &next, e))
 }
 
+pub async fn download_deck(
+    State(state): State<AppState>,
+    Path(deck_id): Path<i64>,
+    headers: HeaderMap,
+    OriginalUri(uri): OriginalUri,
+) -> Result<Response, AppError> {
+    let lang = Lang::from_headers(&headers);
+    let next = current_next(&uri);
+    let db = state.db.clone();
+    let media_dir = state.media_dir.clone();
+    let now = now_ts();
+    let result = tokio::task::spawn_blocking(move || {
+        let guard = db.lock();
+        crate::storage::export_deck_zip(&guard, deck_id, media_dir.as_path(), now)
+    })
+    .await
+    .map_err(|e| AppError::storage(lang, &next, e))?
+    .map_err(|e| AppError::storage(lang, &next, e))?;
+    let Some(export) = result else {
+        return Err(AppError::not_found(lang, &next, "err_deck_not_found"));
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(header::CONTENT_DISPOSITION, content_disposition(&export.filename))
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(export.bytes))
+        .map_err(|_| {
+            AppError::msg(
+                lang,
+                &next,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "err_download_failed",
+            )
+        })
+}
+
 pub async fn delete_backup(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1592,4 +1853,40 @@ pub async fn not_found(headers: HeaderMap, OriginalUri(uri): OriginalUri) -> Res
         ),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_disposition_is_safe_and_utf8_encoded() {
+        let header = content_disposition("Célula \"x\"\r\n.png");
+        assert!(!header.contains('\r'));
+        assert!(!header.contains('\n'));
+        assert!(header.starts_with("attachment; filename=\""));
+        assert!(header.contains("filename*=UTF-8''C%C3%A9lula%20%22x%22%0D%0A.png"));
+    }
+
+    #[test]
+    fn note_image_filename_handles_original_and_occluded_names() {
+        let media = Media {
+            id: "abc".into(),
+            filename: "abc.png".into(),
+            original_name: "dir/Diagrama ç.png".into(),
+            mime: "image/png".into(),
+            width: 10,
+            height: 10,
+            size: 1,
+            created_at: 0,
+        };
+        assert_eq!(note_image_filename(&media, false), "Diagrama ç.png");
+        assert_eq!(note_image_filename(&media, true), "Diagrama ç-occluded.png");
+
+        let unnamed = Media {
+            original_name: String::new(),
+            ..media
+        };
+        assert_eq!(note_image_filename(&unnamed, false), "abc.png");
+    }
 }

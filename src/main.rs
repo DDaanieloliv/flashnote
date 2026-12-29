@@ -2,6 +2,7 @@ mod db;
 mod fsrs;
 mod handlers;
 mod i18n;
+mod media_render;
 mod models;
 mod storage;
 mod views;
@@ -99,6 +100,8 @@ async fn main() {
         )
         .route("/decks/{id}", get(handlers::deck_detail))
         .route("/decks/{id}/edit", post(handlers::update_deck))
+        .route("/decks/{id}/notes", get(handlers::deck_notes))
+        .route("/decks/{id}/download", get(handlers::download_deck))
         .route("/decks/{id}/delete", post(handlers::delete_deck))
         .route("/decks/{id}/review", get(handlers::review_start))
         .route(
@@ -110,6 +113,7 @@ async fn main() {
             get(handlers::edit_note_page).post(handlers::update_note),
         )
         .route("/notes/{id}/delete", post(handlers::delete_note))
+        .route("/notes/{id}/image", get(handlers::download_note_image))
         .route("/review/undo", post(handlers::undo_review))
         .route("/review/{id}", get(handlers::review_card))
         .route("/review/{id}/answer", post(handlers::answer_card))

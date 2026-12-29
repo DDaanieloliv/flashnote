@@ -275,6 +275,22 @@
    * Light / dark theme toggle
    * ------------------------------------------------------------------ */
 
+  function initNoteViewer() {
+    if (!document.querySelector("[data-viewer-prev], [data-viewer-next]")) return;
+    document.addEventListener("keydown", function (event) {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (isTypingTarget(event.target)) return;
+      var selector = null;
+      if (event.key === "ArrowLeft") selector = "[data-viewer-prev]";
+      else if (event.key === "ArrowRight") selector = "[data-viewer-next]";
+      if (!selector) return;
+      var link = document.querySelector(selector);
+      if (!link) return;
+      event.preventDefault();
+      window.location.href = link.getAttribute("href");
+    });
+  }
+
   function initTheme() {
     var root = document.documentElement;
     var btn = document.querySelector("[data-theme-toggle]");
@@ -314,6 +330,7 @@
     if (parts[0] === "decks" && parts[2] === "notes" && parts[3] === "new") {
       return query.indexOf("type=") !== -1 ? 3 : 2;
     }
+    if (parts[0] === "decks" && parts[2] === "notes" && parts.length === 3) return 1;
     if (parts[0] === "decks" && parts[2] === "review") return 4;
     if (parts[0] === "review") return 4;
     if (parts[0] === "notes" && parts[2] === "edit") return 3;
@@ -588,6 +605,7 @@
     for (var i = 0; i < fields.length; i++) initImageField(fields[i]);
     initTheme();
     initReview();
+    initNoteViewer();
     initBookTurns();
   }
 

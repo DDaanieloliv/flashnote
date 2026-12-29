@@ -538,6 +538,36 @@ pub fn count_notes(conn: &Connection, deck_id: i64) -> rusqlite::Result<i64> {
     )
 }
 
+/// All note ids in a deck, in the same order shown in the deck's note list.
+pub fn list_note_ids(conn: &Connection, deck_id: i64) -> rusqlite::Result<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM notes WHERE deck_id=?1 ORDER BY updated_at DESC, id DESC",
+    )?;
+    let rows = stmt.query_map(params![deck_id], |r| r.get(0))?;
+    rows.collect()
+}
+
+/// Every note in a deck without the list pagination limit, ordered by id for exports.
+pub fn list_all_notes(conn: &Connection, deck_id: i64) -> rusqlite::Result<Vec<Note>> {
+    let mut stmt = conn.prepare("SELECT * FROM notes WHERE deck_id=?1 ORDER BY id ASC")?;
+    let rows = stmt.query_map(params![deck_id], note_from_row)?;
+    rows.collect()
+}
+
+pub fn list_cards_for_note(conn: &Connection, note_id: i64) -> rusqlite::Result<Vec<Card>> {
+    let mut stmt = conn.prepare("SELECT * FROM cards WHERE note_id=?1 ORDER BY id ASC")?;
+    let rows = stmt.query_map(params![note_id], card_from_row)?;
+    rows.collect()
+}
+
+pub fn list_cards_for_deck(conn: &Connection, deck_id: i64) -> rusqlite::Result<Vec<Card>> {
+    let mut stmt = conn.prepare(
+        "SELECT * FROM cards WHERE deck_id=?1 ORDER BY note_id ASC, id ASC",
+    )?;
+    let rows = stmt.query_map(params![deck_id], card_from_row)?;
+    rows.collect()
+}
+
 // ---------------------------------------------------------------------------
 // Cards & review
 // ---------------------------------------------------------------------------
@@ -1122,5 +1152,26 @@ mod tests {
             }
             _ => panic!("wrong content"),
         }
+    }
+
+    #[test]
+    fn ordered_note_and_card_queries_for_viewer_and_export() {
+        let conn = init_memory_db();
+        let (deck_id, _deck, now) = setup_deck(&conn);
+        let first = add_basic(&conn, deck_id, now, "first");
+        let second = add_basic(&conn, deck_id, now + 5, "second");
+
+        // Viewer order matches the deck detail list: most recently updated first.
+        assert_eq!(list_note_ids(&conn, deck_id).unwrap(), vec![second, first]);
+
+        // Export order is stable (oldest first) and includes every note.
+        let all = list_all_notes(&conn, deck_id).unwrap();
+        assert_eq!(all.iter().map(|n| n.id).collect::<Vec<_>>(), vec![first, second]);
+
+        let cards = list_cards_for_deck(&conn, deck_id).unwrap();
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].note_id, first);
+        assert_eq!(cards[1].note_id, second);
+        assert_eq!(list_cards_for_note(&conn, first).unwrap().len(), 1);
     }
 }

@@ -11,13 +11,13 @@
 //! Scheduled backups are driven from `main.rs`; the UI lives in `views.rs` and
 //! `handlers.rs`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chrono::{Local, Utc};
+use chrono::{Local, TimeZone, Utc};
 use hmac::{Hmac, Mac};
 use rusqlite::{Connection, MAIN_DB};
 use serde::{Deserialize, Serialize};
@@ -967,6 +967,557 @@ pub fn default_data_dir() -> PathBuf {
     PathBuf::from("data")
 }
 
+
+// ---------------------------------------------------------------------------
+// On-demand deck export
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct DeckExport {
+    pub filename: String,
+    pub bytes: Vec<u8>,
+}
+
+fn export_slug(input: &str, fallback: &str) -> String {
+    let mut out = String::new();
+    let mut separator = false;
+    for ch in input.trim().chars() {
+        if ch.is_alphanumeric() {
+            out.extend(ch.to_lowercase());
+            separator = false;
+        } else if !separator && !out.is_empty() {
+            out.push('-');
+            separator = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        fallback.to_string()
+    } else {
+        out.chars().take(64).collect()
+    }
+}
+
+fn export_ascii_slug(input: &str, fallback: &str) -> String {
+    let mut out = String::new();
+    let mut separator = false;
+    for ch in input.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            separator = false;
+        } else if !separator && !out.is_empty() {
+            out.push('-');
+            separator = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        fallback.to_string()
+    } else {
+        out.chars().take(64).collect()
+    }
+}
+
+fn export_file_name(input: &str, fallback: &str) -> String {
+    let tail = input.rsplit(['/', '\\']).next().unwrap_or("");
+    let mut out = String::new();
+    let mut last_sep = false;
+    for ch in tail.trim().chars() {
+        if ch.is_alphanumeric() || matches!(ch, '.' | '-' | '_') {
+            out.push(ch);
+            last_sep = false;
+        } else if !last_sep && !out.is_empty() {
+            out.push('-');
+            last_sep = true;
+        }
+    }
+    let trimmed = out.trim_matches(|c: char| c == '.' || c == '-' || c == ' ').to_string();
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        let cap: String = trimmed.chars().take(120).collect();
+        cap
+    }
+}
+
+fn export_time(ts: i64) -> String {
+    Local
+        .timestamp_opt(ts, 0)
+        .single()
+        .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_else(|| ts.to_string())
+}
+
+fn export_note_type_label(ty: crate::models::NoteType) -> &'static str {
+    match ty {
+        crate::models::NoteType::Basic => "Basic",
+        crate::models::NoteType::BasicReversed => "Basic (and reversed)",
+        crate::models::NoteType::ImageQa => "Image Q&A",
+        crate::models::NoteType::ImageOcclusion => "Image occlusion",
+    }
+}
+
+fn export_note_type_slug(ty: crate::models::NoteType) -> &'static str {
+    match ty {
+        crate::models::NoteType::Basic => "basic",
+        crate::models::NoteType::BasicReversed => "basic-reversed",
+        crate::models::NoteType::ImageQa => "image-qa",
+        crate::models::NoteType::ImageOcclusion => "image-occlusion",
+    }
+}
+
+fn export_card_state(state: crate::fsrs::CardState) -> &'static str {
+    match state {
+        crate::fsrs::CardState::New => "new",
+        crate::fsrs::CardState::Learning => "learning",
+        crate::fsrs::CardState::Review => "review",
+        crate::fsrs::CardState::Relearning => "relearning",
+    }
+}
+
+fn csv_escape(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+fn markdown_image_line(media: Option<&String>, alt: &str) -> String {
+    match media {
+        Some(name) => format!("![{alt}](../images/{name})"),
+        None => format!("_{alt}: unavailable_"),
+    }
+}
+
+struct ExportNote<'a> {
+    note: &'a crate::models::Note,
+    content: Option<crate::models::NoteContent>,
+    card_count: usize,
+    file: String,
+    index: usize,
+    media: Vec<(String, String)>,
+}
+
+fn collect_note_media_ids(content: &Option<crate::models::NoteContent>, out: &mut Vec<String>) {
+    let mut push = |id: &str| {
+        let id = id.trim();
+        if !id.is_empty() && !out.iter().any(|x| x == id) {
+            out.push(id.to_string());
+        }
+    };
+    match content {
+        Some(crate::models::NoteContent::ImageQa(f)) => {
+            if let Some(id) = &f.question_image {
+                push(id);
+            }
+            if let Some(id) = &f.answer_image {
+                push(id);
+            }
+        }
+        Some(crate::models::NoteContent::Occlusion(f)) => push(&f.image_id),
+        _ => {}
+    }
+}
+
+fn export_note_markdown(note: &ExportNote<'_>) -> String {
+    let mut out = String::new();
+    let ty = note.note.note_type;
+    out.push_str(&format!(
+        "# Note {:04} — {}\n\n",
+        note.index,
+        export_note_type_label(ty)
+    ));
+    out.push_str(&format!("- **ID:** {}\n", note.note.id));
+    out.push_str(&format!("- **Type:** {}\n", export_note_type_label(ty)));
+    let tags = note.note.tag_list();
+    if tags.is_empty() {
+        out.push_str("- **Tags:** —\n");
+    } else {
+        out.push_str(&format!(
+            "- **Tags:** {}\n",
+            tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    out.push_str(&format!("- **Cards:** {}\n\n", note.card_count));
+
+    let media_name = |id: &str| -> Option<String> {
+        note.media
+            .iter()
+            .find(|(mid, _)| mid == id)
+            .map(|(_, name)| name.clone())
+    };
+
+    match &note.content {
+        Some(crate::models::NoteContent::Basic(f)) => {
+            out.push_str("## Front\n\n");
+            out.push_str(if f.front.trim().is_empty() { "_Empty_\n\n" } else { &f.front });
+            out.push_str("\n\n## Back\n\n");
+            out.push_str(if f.back.trim().is_empty() { "_Empty_\n\n" } else { &f.back });
+            out.push('\n');
+        }
+        Some(crate::models::NoteContent::ImageQa(f)) => {
+            out.push_str("## Question\n\n");
+            if !f.question.trim().is_empty() {
+                out.push_str(&f.question);
+                out.push_str("\n\n");
+            }
+            if let Some(id) = f.question_image.as_deref() {
+                let name = media_name(id);
+                out.push_str(&markdown_image_line(name.as_ref(), "Question image"));
+                out.push_str("\n\n");
+            }
+            out.push_str("## Answer\n\n");
+            if !f.answer.trim().is_empty() {
+                out.push_str(&f.answer);
+                out.push_str("\n\n");
+            }
+            if let Some(id) = f.answer_image.as_deref() {
+                let name = media_name(id);
+                out.push_str(&markdown_image_line(name.as_ref(), "Answer image"));
+                out.push_str("\n\n");
+            }
+        }
+        Some(crate::models::NoteContent::Occlusion(f)) => {
+            if !f.header.trim().is_empty() {
+                out.push_str("## Header\n\n");
+                out.push_str(&f.header);
+                out.push_str("\n\n");
+            }
+            out.push_str("## Image (without occlusion)\n\n");
+            let name = media_name(&f.image_id);
+            out.push_str(&markdown_image_line(name.as_ref(), "Image (without occlusion)"));
+            out.push_str("\n\n");
+            if !f.extra.trim().is_empty() {
+                out.push_str("## Extra\n\n");
+                out.push_str(&f.extra);
+                out.push_str("\n\n");
+            }
+            out.push_str("## Occlusion mode\n\n");
+            out.push_str(&format!("`{}`\n\n", f.mode.as_str()));
+            out.push_str("## Shapes\n\n");
+            let shapes = serde_json::to_string_pretty(&f.shapes).unwrap_or_else(|_| "[]".to_string());
+            out.push_str("```json\n");
+            out.push_str(&shapes);
+            out.push_str("\n```\n");
+        }
+        None => {
+            out.push_str("## Fields (raw JSON)\n\n");
+            let raw = serde_json::from_str::<serde_json::Value>(&note.note.fields_json)
+                .ok()
+                .and_then(|v| serde_json::to_string_pretty(&v).ok())
+                .unwrap_or_else(|| note.note.fields_json.clone());
+            out.push_str("```json\n");
+            out.push_str(&raw);
+            out.push_str("\n```\n");
+        }
+    }
+    out
+}
+
+/// Build a self-contained, human-readable ZIP for one deck on demand.
+pub fn export_deck_zip(
+    conn: &Connection,
+    deck_id: i64,
+    media_dir: &Path,
+    now: i64,
+) -> Result<Option<DeckExport>> {
+    let Some(deck) = crate::db::get_deck(conn, deck_id)? else {
+        return Ok(None);
+    };
+    let notes = crate::db::list_all_notes(conn, deck_id)?;
+    let cards = crate::db::list_cards_for_deck(conn, deck_id)?;
+
+    // Resolve every referenced media row once and give each a readable, unique
+    // filename inside the separate images/ folder.
+    let mut media_names: HashMap<String, String> = HashMap::new();
+    let mut media_files: Vec<(String, String)> = Vec::new(); // (export name, source filename)
+    let mut used_names: HashSet<String> = HashSet::new();
+    for note in &notes {
+        let content = note.content();
+        let mut ids = Vec::new();
+        collect_note_media_ids(&content, &mut ids);
+        for id in ids {
+            if media_names.contains_key(&id) {
+                continue;
+            }
+            let Some(media) = crate::db::get_media(conn, &id)? else {
+                continue;
+            };
+            // Skip references whose file is missing on disk instead of failing the
+            // whole download; the note Markdown will still mark the image unavailable.
+            if media.filename.is_empty() || !media_dir.join(&media.filename).is_file() {
+                continue;
+            }
+            let fallback = if media.filename.is_empty() {
+                format!("image-{}", media.id)
+            } else {
+                media.filename.clone()
+            };
+            let mut name = export_file_name(&media.original_name, &fallback);
+            if !name.contains('.') {
+                if let Some(ext) = Path::new(&media.filename).extension().and_then(|e| e.to_str()) {
+                    name.push('.');
+                    name.push_str(ext);
+                }
+            }
+            let base = name.clone();
+            let mut n = 2;
+            while used_names.contains(&name) {
+                let (stem, ext) = match base.rsplit_once('.') {
+                    Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+                    _ => (base.as_str(), String::new()),
+                };
+                name = format!("{stem}-{n}{ext}");
+                n += 1;
+            }
+            used_names.insert(name.clone());
+            media_names.insert(id, name.clone());
+            media_files.push((name, media.filename));
+        }
+    }
+
+    let note_entries: Vec<ExportNote<'_>> = notes
+        .iter()
+        .enumerate()
+        .map(|(i, note)| {
+            let content = note.content();
+            let mut ids = Vec::new();
+            collect_note_media_ids(&content, &mut ids);
+            let media = ids
+                .into_iter()
+                .filter_map(|id| media_names.get(&id).map(|name| (id, name.clone())))
+                .collect::<Vec<_>>();
+            let card_count = cards.iter().filter(|c| c.note_id == note.id).count();
+            let file = format!(
+                "notes/{:04}-{}-{}.md",
+                i + 1,
+                export_note_type_slug(note.note_type),
+                note.id
+            );
+            ExportNote {
+                note,
+                content,
+                card_count,
+                file,
+                index: i + 1,
+                media,
+            }
+        })
+        .collect();
+
+    let root = export_slug(&deck.name, &format!("deck-{deck_id}"));
+    let note_file_by_id: HashMap<i64, String> = note_entries
+        .iter()
+        .map(|n| (n.note.id, n.file.clone()))
+        .collect();
+
+    let mut readme = String::new();
+    readme.push_str(&format!("# {}\n\n", deck.name));
+    if !deck.description.trim().is_empty() {
+        readme.push_str(deck.description.trim());
+        readme.push_str("\n\n");
+    }
+    readme.push_str(&format!(
+        "Exported from FlashNote on {}.\n\n",
+        export_time(now)
+    ));
+    readme.push_str("## Deck settings\n\n");
+    readme.push_str(&format!(
+        "- **Desired retention:** {:.2}\n- **New cards per day:** {}\n- **Maximum reviews per day:** {}\n- **Learning steps (min):** {}\n- **Relearning steps (min):** {}\n\n",
+        deck.desired_retention,
+        deck.new_per_day,
+        deck.max_reviews_per_day,
+        deck.learning_steps,
+        deck.relearning_steps
+    ));
+    readme.push_str("## Contents\n\n");
+    readme.push_str(&format!(
+        "- `deck.json` — deck metadata, notes and cards in machine-readable form.\n- `notes/` — one Markdown file per note ({}).\n- `cards.csv` — every card and its scheduling data ({}).\n- `images/` — original image files referenced by the notes ({}).\n\n",
+        notes.len(),
+        cards.len(),
+        media_files.len()
+    ));
+    readme.push_str("## Notes\n\n");
+    if note_entries.is_empty() {
+        readme.push_str("_No notes in this deck._\n");
+    } else {
+        readme.push_str("| # | Note | Type | Cards | Tags |\n| --- | --- | --- | ---: | --- |\n");
+        for n in &note_entries {
+            let tags = n.note.tag_list();
+            let tag_text = if tags.is_empty() {
+                "—".to_string()
+            } else {
+                tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(", ")
+            };
+            let title = match &n.content {
+                Some(crate::models::NoteContent::Basic(f)) if !f.front.trim().is_empty() => f.front.lines().next().unwrap_or("").to_string(),
+                Some(crate::models::NoteContent::ImageQa(f)) if !f.question.trim().is_empty() => f.question.lines().next().unwrap_or("").to_string(),
+                Some(crate::models::NoteContent::Occlusion(f)) if !f.header.trim().is_empty() => f.header.lines().next().unwrap_or("").to_string(),
+                _ => export_note_type_label(n.note.note_type).to_string(),
+            };
+            let title = title
+                .replace('|', "\\|")
+                .replace('[', "\\[")
+                .replace(']', "\\]");
+            readme.push_str(&format!(
+                "| {:04} | [{}]({}) | {} | {} | {} |\n",
+                n.index,
+                title,
+                n.file,
+                export_note_type_label(n.note.note_type),
+                n.card_count,
+                tag_text.replace('|', "\\|")
+            ));
+        }
+    }
+
+    let mut cards_csv = String::from(
+        "card_id,note_id,note_file,template_key,state,due_unix,due,stability,difficulty,reps,lapses,last_review_unix,last_review,elapsed_days,scheduled_days,step_index\n",
+    );
+    for c in &cards {
+        let note_file = note_file_by_id.get(&c.note_id).map(String::as_str).unwrap_or("");
+        let last_review_unix = c.last_review.map(|v| v.to_string()).unwrap_or_default();
+        let last_review = c.last_review.map(export_time).unwrap_or_default();
+        cards_csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{:.6},{:.6},{},{},{},{},{},{},{}\n",
+            c.id,
+            c.note_id,
+            csv_escape(note_file),
+            csv_escape(&c.template_key),
+            export_card_state(c.state),
+            c.due,
+            export_time(c.due),
+            c.stability,
+            c.difficulty,
+            c.reps,
+            c.lapses,
+            last_review_unix,
+            last_review,
+            c.elapsed_days,
+            c.scheduled_days,
+            c.step_index
+        ));
+    }
+
+    let mut notes_json = Vec::new();
+    for n in &note_entries {
+        let fields = serde_json::from_str::<serde_json::Value>(&n.note.fields_json)
+            .unwrap_or_else(|_| serde_json::Value::String(n.note.fields_json.clone()));
+        let note_cards = cards
+            .iter()
+            .filter(|c| c.note_id == n.note.id)
+            .map(|c| {
+                serde_json::json!({
+                    "id": c.id,
+                    "template_key": c.template_key,
+                    "state": export_card_state(c.state),
+                    "due": c.due,
+                    "due_time": export_time(c.due),
+                    "stability": c.stability,
+                    "difficulty": c.difficulty,
+                    "reps": c.reps,
+                    "lapses": c.lapses,
+                    "last_review": c.last_review,
+                    "last_review_time": c.last_review.map(export_time),
+                    "elapsed_days": c.elapsed_days,
+                    "scheduled_days": c.scheduled_days,
+                    "step_index": c.step_index,
+                })
+            })
+            .collect::<Vec<_>>();
+        let images = n
+            .media
+            .iter()
+            .map(|(id, name)| serde_json::json!({ "id": id, "file": format!("images/{name}") }))
+            .collect::<Vec<_>>();
+        notes_json.push(serde_json::json!({
+            "id": n.note.id,
+            "type": n.note.note_type.as_str(),
+            "file": n.file,
+            "tags": n.note.tag_list(),
+            "fields": fields,
+            "images": images,
+            "cards": note_cards,
+        }));
+    }
+    let cards_json = cards
+        .iter()
+        .map(|c| {
+            serde_json::json!({
+                "id": c.id,
+                "note_id": c.note_id,
+                "note_file": note_file_by_id.get(&c.note_id),
+                "template_key": c.template_key,
+                "state": export_card_state(c.state),
+                "due": c.due,
+                "due_time": export_time(c.due),
+                "stability": c.stability,
+                "difficulty": c.difficulty,
+                "reps": c.reps,
+                "lapses": c.lapses,
+                "last_review": c.last_review,
+                "last_review_time": c.last_review.map(export_time),
+                "elapsed_days": c.elapsed_days,
+                "scheduled_days": c.scheduled_days,
+                "step_index": c.step_index,
+            })
+        })
+        .collect::<Vec<_>>();
+    let deck_json = serde_json::json!({
+        "format": "flashnote-deck",
+        "version": 1,
+        "exported_at": now,
+        "exported_at_time": export_time(now),
+        "deck": {
+            "id": deck.id,
+            "name": deck.name,
+            "description": deck.description,
+            "desired_retention": deck.desired_retention,
+            "new_per_day": deck.new_per_day,
+            "max_reviews_per_day": deck.max_reviews_per_day,
+            "learning_steps": deck.learning_steps,
+            "relearning_steps": deck.relearning_steps,
+        },
+        "stats": { "notes": notes.len(), "cards": cards.len(), "images": media_files.len() },
+        "notes": notes_json,
+        "cards": cards_json,
+    });
+    let deck_json_text = serde_json::to_string_pretty(&deck_json)?;
+
+    let mut zip = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .unix_permissions(0o644);
+    let mut add_file = |name: &str, bytes: &[u8]| -> Result<()> {
+        zip.start_file(format!("{root}/{name}"), options)?;
+        zip.write_all(bytes)?;
+        Ok(())
+    };
+    add_file("README.md", readme.as_bytes())?;
+    add_file("deck.json", deck_json_text.as_bytes())?;
+    add_file("cards.csv", cards_csv.as_bytes())?;
+    for n in &note_entries {
+        let md = export_note_markdown(n);
+        add_file(&n.file, md.as_bytes())?;
+    }
+    for (export_name, source_name) in &media_files {
+        let path = media_dir.join(source_name);
+        let bytes = fs::read(&path)?;
+        add_file(&format!("images/{export_name}"), &bytes)?;
+    }
+    let cursor = zip.finish()?;
+    let bytes = cursor.into_inner();
+    let stamp = Local::now().format("%Y%m%d-%H%M%S");
+    let slug = export_ascii_slug(&deck.name, &format!("deck-{deck_id}"));
+    let filename = format!("flashnote-{slug}-{stamp}.zip");
+    Ok(Some(DeckExport { filename, bytes }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1268,5 +1819,129 @@ mod tests {
         assert_eq!(blocks.len(), 2);
         assert_eq!(xml_tag(blocks[1], "Key").as_deref(), Some("flashnote/b.zip"));
         assert_eq!(xml_tag(blocks[1], "Size").as_deref(), Some("34"));
+    }
+
+    #[test]
+    fn deck_export_includes_notes_cards_and_images_folder() {
+        use crate::models::{
+            BasicFields, Media, NoteType, OcclusionFields, OcclusionMode, Shape, ShapeKind,
+            template_keys,
+        };
+        let (_root, storage) = test_storage();
+        let conn = crate::db::init_memory_db();
+        let now = 1_700_000_000;
+        let deck_id = crate::db::create_deck(&conn, &valid_deck("Bio 101"), now).unwrap();
+
+        let media = Media {
+            id: "m1".into(),
+            filename: "m1.png".into(),
+            original_name: "Cell Diagram.png".into(),
+            mime: "image/png".into(),
+            width: 10,
+            height: 10,
+            size: 7,
+            created_at: now,
+        };
+        crate::db::insert_media(&conn, &media).unwrap();
+        fs::write(storage.media_dir.join("m1.png"), b"PNGDATA").unwrap();
+
+        let basic = serde_json::to_string(&BasicFields {
+            front: "Front text".into(),
+            back: "Back text".into(),
+        })
+        .unwrap();
+        let keys = template_keys(NoteType::Basic, &basic).unwrap();
+        crate::db::create_note(&conn, deck_id, NoteType::Basic, &basic, "tag1", &keys, now)
+            .unwrap();
+
+        let occl = serde_json::to_string(&OcclusionFields {
+            image_id: "m1".into(),
+            mode: OcclusionMode::HideAllGuessOne,
+            header: "Identify the cell".into(),
+            extra: "Extra notes".into(),
+            shapes: vec![Shape {
+                id: "s1".into(),
+                kind: ShapeKind::Rect,
+                x: Some(0.1),
+                y: Some(0.1),
+                w: Some(0.2),
+                h: Some(0.2),
+                points: None,
+            }],
+        })
+        .unwrap();
+        let keys = template_keys(NoteType::ImageOcclusion, &occl).unwrap();
+        crate::db::create_note(
+            &conn,
+            deck_id,
+            NoteType::ImageOcclusion,
+            &occl,
+            "",
+            &keys,
+            now,
+        )
+        .unwrap();
+
+        let export = export_deck_zip(&conn, deck_id, &storage.media_dir, now)
+            .unwrap()
+            .unwrap();
+        assert!(export.filename.starts_with("flashnote-bio-101-"));
+        assert!(export.filename.ends_with(".zip"));
+
+        let mut archive = ZipArchive::new(std::io::Cursor::new(&export.bytes)).unwrap();
+        let names: Vec<String> = (0..archive.len())
+            .map(|i| archive.by_index(i).unwrap().name().to_string())
+            .collect();
+        let root = "bio-101";
+        for expected in [
+            format!("{root}/README.md"),
+            format!("{root}/deck.json"),
+            format!("{root}/cards.csv"),
+            format!("{root}/notes/0001-basic-1.md"),
+            format!("{root}/notes/0002-image-occlusion-2.md"),
+            format!("{root}/images/Cell-Diagram.png"),
+        ] {
+            assert!(names.contains(&expected), "missing {expected} in {names:?}");
+        }
+        // Images live only in their own folder, not beside the notes.
+        assert!(names
+            .iter()
+            .filter(|n| n.contains("Cell-Diagram"))
+            .all(|n| n.contains("/images/")));
+
+        let mut note_md = String::new();
+        archive
+            .by_name(&format!("{root}/notes/0002-image-occlusion-2.md"))
+            .unwrap()
+            .read_to_string(&mut note_md)
+            .unwrap();
+        assert!(note_md.contains("../images/Cell-Diagram.png"));
+        assert!(note_md.contains("Identify the cell"));
+
+        let mut cards_csv = String::new();
+        archive
+            .by_name(&format!("{root}/cards.csv"))
+            .unwrap()
+            .read_to_string(&mut cards_csv)
+            .unwrap();
+        assert_eq!(cards_csv.lines().count(), 3);
+        assert!(cards_csv.contains("notes/0001-basic-1.md"));
+        assert!(cards_csv.contains("notes/0002-image-occlusion-2.md"));
+
+        let mut deck_json = String::new();
+        archive
+            .by_name(&format!("{root}/deck.json"))
+            .unwrap()
+            .read_to_string(&mut deck_json)
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&deck_json).unwrap();
+        assert_eq!(parsed["format"], "flashnote-deck");
+        assert_eq!(parsed["stats"]["notes"], 2);
+        assert_eq!(parsed["stats"]["cards"], 2);
+        assert_eq!(parsed["stats"]["images"], 1);
+
+        assert!(export_deck_zip(&conn, 9999, &storage.media_dir, now)
+            .unwrap()
+            .is_none());
     }
 }

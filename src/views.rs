@@ -85,6 +85,38 @@ pub struct ChooseTypeData {
     pub deck: Deck,
 }
 
+pub enum NoteViewerContent {
+    Basic {
+        front: String,
+        back: String,
+    },
+    ImageQa {
+        question: String,
+        question_image: Option<Media>,
+        answer: String,
+        answer_image: Option<Media>,
+    },
+    Occlusion {
+        header: String,
+        extra: String,
+        image: Option<Media>,
+        mode: OcclusionMode,
+        shape_count: usize,
+    },
+    Raw(String),
+}
+
+pub struct NoteViewerData {
+    pub deck: Deck,
+    pub total: usize,
+    pub position: usize,
+    pub note: Option<Note>,
+    pub content: Option<NoteViewerContent>,
+    pub card_count: i64,
+    pub prev_id: Option<i64>,
+    pub next_id: Option<i64>,
+}
+
 pub enum NoteEditorKind {
     Basic {
         front: String,
@@ -308,6 +340,8 @@ fn leaf_slot(path: &str) -> Option<usize> {
         ["decks"] => Some(0),
         ["decks", _] => Some(1),
         ["decks", _, "notes", "new"] => Some(if query.contains("type=") { 3 } else { 2 }),
+        ["decks", _, "notes"] => Some(1),
+        ["decks", _, "download"] => Some(1),
         ["decks", _, "review"] => Some(4),
         ["review", ..] => Some(4),
         ["notes", _, "edit"] => Some(3),
@@ -885,6 +919,7 @@ fn note_row(lang: Lang, item: &NoteListItem, now: i64) -> Html {
                 }
             }
             div class="note-actions" {
+                a class="btn btn-ghost btn-sm" href=(format!("/decks/{}/notes?note={}", note.deck_id, note.id)) { (lang.t("view_note")) }
                 a class="btn btn-ghost btn-sm" href=(format!("/notes/{}/edit", note.id)) { (lang.t("edit_note")) }
                 form method="post" action=(format!("/notes/{}/delete", note.id)) data-confirm=(lang.t("confirm_delete_note")) {
                     button class="btn btn-danger-ghost btn-sm" type="submit" { (lang.t("delete")) }
@@ -924,6 +959,11 @@ pub fn deck_detail_page(
                     a class="btn btn-primary" href=(format!("/decks/{}/review", deck.id)) {
                         (icon_review()) (lang.t("study_now"))
                     }
+                    @if data.note_total > 0 {
+                        a class="btn btn-outline" href=(format!("/decks/{}/notes", deck.id)) {
+                            (icon_view()) (lang.t("view_notes"))
+                        }
+                    }
                     a class="btn btn-outline" href=(format!("/decks/{}/notes/new", deck.id)) { "+ " (lang.t("add_note")) }
                 }
             }
@@ -932,6 +972,11 @@ pub fn deck_detail_page(
                 div class="stat stat-learning" { span class="stat-num" { (counts.learning_due) } span class="stat-label" { (lang.t("badge_learning")) } }
                 div class="stat stat-due" { span class="stat-num" { (counts.review_due) } span class="stat-label" { (lang.t("badge_due")) } }
                 div class="stat" { span class="stat-num" { (counts.total) } span class="stat-label" { (lang.t("badge_total")) } }
+            }
+            div class="deck-hero-foot" {
+                a class="deck-download" href=(format!("/decks/{}/download", deck.id)) download title=(lang.t("deck_download_hint")) {
+                    "↓ " (lang.t("deck_download"))
+                }
             }
         }
 
@@ -1033,6 +1078,322 @@ pub fn deck_detail_page(
     };
     layout(lang, &deck.name, "decks", next, flash,
         BookSpread::spread(&deck.name, ("03", "04"), left, right))
+}
+
+fn viewer_text_or_dash(text: &str) -> Html {
+    if text.trim().is_empty() {
+        html! { span class="viewer-empty" { "—" } }
+    } else {
+        html! { (text) }
+    }
+}
+
+fn viewer_block(label: &str, text: &str) -> Html {
+    html! {
+        div class="viewer-block" {
+            span class="viewer-kicker" { (label) }
+            div class="viewer-text" { (viewer_text_or_dash(text)) }
+        }
+    }
+}
+
+fn viewer_title(lang: Lang, note: &Note) -> String {
+    let (primary, _) = note_preview(note, lang);
+    if primary.trim().is_empty() {
+        note.note_type_title(lang).to_string()
+    } else {
+        truncate(&primary, 80)
+    }
+}
+
+fn viewer_image_block(
+    lang: Lang,
+    label: &str,
+    image: Option<&Media>,
+    download_href: Option<String>,
+    download_label: &str,
+    empty_text: &str,
+    extra_hint: Option<&str>,
+) -> Html {
+    html! {
+        div class="viewer-image-block" {
+            div class="viewer-image-head" {
+                div class="viewer-image-title" {
+                    @if !label.is_empty() {
+                        span class="viewer-kicker" { (label) }
+                    }
+                    @if let Some(m) = image {
+                        span class="viewer-image-meta" { (m.width) " × " (m.height) }
+                    }
+                }
+                @if image.is_some() {
+                    @if let Some(href) = download_href {
+                        a class="btn btn-outline btn-sm" href=(href) download { (download_label) }
+                    }
+                }
+            }
+            @if let Some(m) = image {
+                figure class="viewer-figure" {
+                    img src=(m.url()) alt=(lang.t("image_alt")) loading="lazy" {}
+                }
+                @if let Some(h) = extra_hint {
+                    p class="help viewer-image-hint" { (h) }
+                }
+            } @else {
+                p class="help viewer-image-missing" { (empty_text) }
+            }
+        }
+    }
+}
+
+fn viewer_details_panel(lang: Lang, note: &Note, content: &NoteViewerContent, card_count: i64) -> Html {
+    let tags = note.tag_list();
+    html! {
+        section class="panel viewer-details" {
+            div class="viewer-detail-row" {
+                span class="viewer-kicker" { (lang.t("cards_in_note")) }
+                span { (card_count) }
+            }
+            @if let NoteViewerContent::Occlusion { mode, shape_count, .. } = content {
+                div class="viewer-detail-row" {
+                    span class="viewer-kicker" { (lang.t("occlusion_mode_label")) }
+                    span { (lang.t(mode.title_key())) }
+                }
+                div class="viewer-detail-row" {
+                    span class="viewer-kicker" { (lang.t("shapes_label")) }
+                    span { (*shape_count) }
+                }
+            }
+            div class="viewer-detail-tags" {
+                span class="viewer-kicker" { (lang.t("tags_label")) }
+                @if tags.is_empty() {
+                    span class="viewer-empty" { (lang.t("no_tags")) }
+                } @else {
+                    div class="tag-row" {
+                        @for tag in &tags {
+                            span class="tag" { "#" (tag) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn viewer_nav(lang: Lang, data: &NoteViewerData) -> Html {
+    let note_url = |id: i64| format!("/decks/{}/notes?note={id}", data.deck.id);
+    html! {
+        nav class="viewer-nav" aria-label=(lang.t("note_viewer_title")) {
+            @if let Some(prev) = data.prev_id {
+                a class="btn btn-outline viewer-nav-link" href=(note_url(prev)) data-viewer-prev {
+                    "← " (lang.t("previous_note"))
+                }
+            } @else {
+                span class="btn btn-outline viewer-nav-link is-disabled" aria-disabled="true" {
+                    "← " (lang.t("previous_note"))
+                }
+            }
+            span class="viewer-position" { (data.position) " / " (data.total) }
+            @if let Some(next) = data.next_id {
+                a class="btn btn-primary viewer-nav-link" href=(note_url(next)) data-viewer-next {
+                    (lang.t("next_note")) " →"
+                }
+            } @else {
+                span class="btn btn-primary viewer-nav-link is-disabled" aria-disabled="true" {
+                    (lang.t("next_note")) " →"
+                }
+            }
+        }
+    }
+}
+
+pub fn deck_notes_page(
+    lang: Lang,
+    next: &str,
+    flash: Option<&str>,
+    data: &NoteViewerData,
+) -> Html {
+    let deck = &data.deck;
+    let deck_url = format!("/decks/{}", deck.id);
+    let empty = data.note.is_none() || data.content.is_none();
+    let page_title = match &data.note {
+        Some(note) => viewer_title(lang, note),
+        None => lang.t("note_viewer_title").to_string(),
+    };
+
+    let left = if let (Some(note), Some(content)) = (&data.note, &data.content) {
+        let title = viewer_title(lang, note);
+        let body = match content {
+            NoteViewerContent::Basic { front, back } => html! {
+                section class="panel viewer-panel" {
+                    (viewer_block(lang.t("field_front"), front))
+                    (viewer_block(lang.t("field_back"), back))
+                }
+            },
+            NoteViewerContent::ImageQa { question, answer, .. } => html! {
+                section class="panel viewer-panel" {
+                    (viewer_block(lang.t("field_question"), question))
+                    (viewer_block(lang.t("field_answer"), answer))
+                }
+            },
+            NoteViewerContent::Occlusion { header, extra, .. } => html! {
+                section class="panel viewer-panel" {
+                    @if !header.trim().is_empty() {
+                        (viewer_block(lang.t("occlusion_header"), header))
+                    }
+                    @if !extra.trim().is_empty() {
+                        (viewer_block(lang.t("occlusion_extra"), extra))
+                    }
+                    @if header.trim().is_empty() && extra.trim().is_empty() {
+                        div class="viewer-block" {
+                            span class="viewer-kicker" { (lang.t("note_viewer_title")) }
+                            p class="help" { (lang.t("occlusion_image_label")) " · " (lang.t(note.note_type.title_key())) }
+                        }
+                    }
+                }
+            },
+            NoteViewerContent::Raw(raw) => html! {
+                section class="panel viewer-panel" {
+                    div class="viewer-block" {
+                        span class="viewer-kicker" { (lang.t("note_viewer_title")) }
+                        pre class="viewer-raw" { (raw) }
+                    }
+                }
+            },
+        };
+        html! {
+            a class="crumb" href=(deck_url) { "← " (deck.name) }
+            div class="page-head viewer-head" {
+                div {
+                    p class="eyebrow viewer-eyebrow" {
+                        (lang.t("note_viewer_title")) " · " (data.position) " / " (data.total)
+                    }
+                    h1 { (title) }
+                    p class="sub" {
+                        span class="type-chip" { (type_icon(note.note_type)) (lang.t(note.note_type.title_key())) }
+                        @if data.card_count > 0 {
+                            span class="viewer-dot" { "·" }
+                            span { (plural(lang, data.card_count, "word_card", "word_cards")) }
+                        }
+                    }
+                }
+                div class="deck-actions" {
+                    a class="btn btn-primary" href=(format!("/notes/{}/edit", note.id)) { (lang.t("edit_note")) }
+                }
+            }
+            (body)
+        }
+    } else {
+        html! {
+            a class="crumb" href=(deck_url) { "← " (deck.name) }
+            div class="page-head" {
+                div {
+                    h1 { (lang.t("notes_section")) }
+                    p class="sub" { (deck.name) }
+                }
+            }
+            section class="empty-state card" {
+                div class="empty-icon" { (icon_cards()) }
+                h2 { (lang.t("no_notes_title")) }
+                p { (lang.t("no_notes_body")) }
+                a class="btn btn-primary" href=(format!("/decks/{}/notes/new", deck.id)) {
+                    "+ " (lang.t("add_note"))
+                }
+            }
+        }
+    };
+
+    let right = if empty {
+        html! {
+            div class="margin-label" { (lang.t("book_contents")) }
+            section class="typed-note" {
+                h3 { (lang.t("notes_section")) }
+                p { (lang.t("no_notes_body")) }
+            }
+        }
+    } else {
+        let note = data.note.as_ref().unwrap();
+        let content = data.content.as_ref().unwrap();
+        let images = match content {
+            NoteViewerContent::Basic { .. } | NoteViewerContent::Raw(_) => html! {},
+            NoteViewerContent::ImageQa { question_image, answer_image, .. } => html! {
+                div class="margin-label" { (lang.t("images_label")) }
+                section class="panel viewer-images" {
+                    (viewer_image_block(
+                        lang,
+                        lang.t("field_question_image"),
+                        question_image.as_ref(),
+                        Some(format!("/notes/{}/image?slot=question", note.id)),
+                        lang.t("download_question_image"),
+                        lang.t("no_image"),
+                        None,
+                    ))
+                    (viewer_image_block(
+                        lang,
+                        lang.t("field_answer_image"),
+                        answer_image.as_ref(),
+                        Some(format!("/notes/{}/image?slot=answer", note.id)),
+                        lang.t("download_answer_image"),
+                        lang.t("no_image"),
+                        None,
+                    ))
+                }
+            },
+            NoteViewerContent::Occlusion { image, shape_count, .. } => {
+                let has_shapes = *shape_count > 0;
+                html! {
+                    div class="margin-label" { (lang.t("occlusion_image_label")) }
+                    section class="panel viewer-images" {
+                        (viewer_image_block(
+                            lang,
+                            "",
+                            image.as_ref(),
+                            None,
+                            "",
+                            lang.t("image_unavailable"),
+                            Some(lang.t("note_view_unoccluded_hint")),
+                        ))
+                        @if image.is_some() {
+                            div class="viewer-downloads" {
+                                a class="btn btn-primary btn-sm" href=(format!("/notes/{}/image", note.id)) download {
+                                    (lang.t("download_image"))
+                                }
+                                @if has_shapes {
+                                    a class="btn btn-outline btn-sm" href=(format!("/notes/{}/image?occluded=1", note.id)) download {
+                                        (lang.t("download_image_occluded"))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        html! {
+            (images)
+            div class="margin-label" { (lang.t("note_details")) }
+            (viewer_details_panel(lang, note, content, data.card_count))
+            (viewer_nav(lang, data))
+        }
+    };
+
+    layout(
+        lang,
+        &page_title,
+        "decks",
+        next,
+        flash,
+        BookSpread::spread(lang.t("note_viewer_title"), ("03", "04"), left, right).with_deck(deck.id),
+    )
+}
+
+fn icon_view() -> Html {
+    html! {
+        svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" {
+            path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" {}
+            circle cx="12" cy="12" r="3" {}
+        }
+    }
 }
 
 fn icon_review() -> Html {
@@ -1822,7 +2183,6 @@ pub fn stats_page(lang: Lang, next: &str, flash: Option<&str>, stats: &GlobalSta
 // Storage & backups
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug)]
 pub struct StorageData {
     pub backups: Vec<BackupInfo>,
     pub db_size: u64,
@@ -1933,6 +2293,7 @@ pub fn storage_page(lang: Lang, next: &str, flash: Option<&str>, data: &StorageD
                 }
             }
         }
+
     };
     let right = html! {
         div class="margin-label" { (lang.t("storage_backups_title")) }

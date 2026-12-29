@@ -150,6 +150,8 @@ translations! {
     // Deck detail
     add_note => ("Add note", "Adicionar nota"),
     study_now => ("Study now", "Estudar agora"),
+    view_notes => ("View notes", "Visualizar notas"),
+    view_note => ("View", "Visualizar"),
     deck_settings => ("Deck settings", "Configurações do baralho"),
     notes_section => ("Notes", "Notas"),
     search_notes_placeholder => ("Search notes or tags…", "Buscar notas ou tags…"),
@@ -220,6 +222,20 @@ translations! {
     error_db => ("An unexpected server error occurred. Check the server logs for details.", "Ocorreu um erro inesperado no servidor. Verifique os logs do servidor."),
     err_too_many_tags => ("Too many tags (limit 30).", "Muitas tags (limite de 30)."),
     next_card_due => ("Next card in", "Próximo cartão em"),
+
+    // Note viewer
+    note_viewer_title => ("Note", "Nota"),
+    note_details => ("Details", "Detalhes"),
+    images_label => ("Images", "Imagens"),
+    no_image => ("No image uploaded.", "Nenhuma imagem enviada."),
+    image_unavailable => ("Image unavailable.", "Imagem indisponível."),
+    previous_note => ("Previous note", "Nota anterior"),
+    next_note => ("Next note", "Próxima nota"),
+    download_image => ("Download image", "Baixar imagem"),
+    download_image_occluded => ("Download with occlusion", "Baixar com oclusão"),
+    download_question_image => ("Download question image", "Baixar imagem da pergunta"),
+    download_answer_image => ("Download answer image", "Baixar imagem da resposta"),
+    note_view_unoccluded_hint => ("Image shown without occlusion masks.", "Imagem exibida sem as máscaras de oclusão."),
 
     // Note editor
     new_note_title => ("New note", "Nova nota"),
@@ -370,6 +386,8 @@ translations! {
     storage_cloud_enabled => ("Connected to an S3-compatible bucket.", "Conectado a um bucket compatível com S3."),
     storage_cloud_disabled => ("Cloud sync is off. Set the FLASHNOTE_S3_* environment variables to enable it.", "A sincronização na nuvem está desativada. Defina as variáveis FLASHNOTE_S3_* para ativá-la."),
     storage_cloud_prefix => ("Bucket prefix", "Prefixo no bucket"),
+    deck_download => ("Download deck", "Baixar baralho"),
+    deck_download_hint => ("Download a ZIP with README.md, deck.json, notes/, cards.csv and images/.", "Baixar um ZIP com README.md, deck.json, notes/, cards.csv e images/."),
     storage_cloud_upload => ("Back up & upload", "Fazer backup e enviar"),
     storage_cloud_pull => ("Pull latest & restore", "Baixar o mais recente e restaurar"),
     storage_cloud_pull_confirm => ("Download the latest remote archive and replace the live collection with it?", "Baixar o arquivo remoto mais recente e substituir a coleção em uso por ele?"),
@@ -378,6 +396,7 @@ translations! {
     error_storage => ("The storage operation failed. Check the server log and the data directory permissions.", "A operação de armazenamento falhou. Verifique o log do servidor e as permissões do diretório de dados."),
     err_archive_required => ("Choose a FlashNote .zip archive to restore.", "Escolha um arquivo .zip do FlashNote para restaurar."),
     err_cloud_disabled => ("Cloud sync is not configured on this server.", "A sincronização na nuvem não está configurada neste servidor."),
+    err_download_failed => ("Could not generate the download.", "Não foi possível gerar o download."),
     flash_backup_created => ("Backup created and verified with SHA-256.", "Backup criado e verificado com SHA-256."),
     flash_backup_deleted => ("Backup deleted.", "Backup excluído."),
     flash_backup_restored => ("Collection restored from the archive.", "Coleção restaurada a partir do arquivo."),

@@ -111,6 +111,8 @@ The server binds to localhost by default and has no authentication. If you expos
   - maximum reviews per day (default 200)
   - learning steps and relearning steps in minutes (defaults `1, 10` and `10`)
 - Browse notes in a deck, search by card text or tag, edit, or delete them.
+- Open **View notes** to step through every note in the deck one by one (with `←` / `→` keys), see its full content, edit it, and download the image used by the note. Image occlusion notes offer both the original image and a rendered copy with the occlusion masks applied.
+- Download a deck on demand from its detail page (a discreet link below the deck statistics) as a self-contained ZIP with `README.md`, `deck.json`, one Markdown file per note under `notes/`, all card scheduling data in `cards.csv`, and the used images in a separate `images/` folder.
 - Tags are comma/space separated and shown as `#tag` chips.
 - Deleting a note removes its cards and review history; deleting a deck removes its notes and cards.
 
@@ -196,7 +198,7 @@ UI responsibilities are split by file:
 | `static/app.css` | Visual design and layout: palette/tokens, typography, open-book spread (gutter, striped leaf edges, hover hairline/label, running heads, folios, fold-out plate, responsive stacking, leaf-flip stage), notebook ruled inputs, typed brand/caret animation, review/stats/storage styling, light/dark theme behavior. |
 | `static/app.js` | Progressive UI behavior: review keyboard shortcuts, confirm dialogs, submit locking, image upload/drag-drop widgets, BookReader-style edge scrubbing and 2-up page-turn animation, small form UX. |
 | `static/occlusion-editor.js` | Interactive occlusion editor UI: SVG canvas drawing (rect/ellipse/polygon), selection/drag/delete/undo, preview rendering, shape serialization for note forms. |
-| `src/handlers.rs` | UI-facing request handling: renders pages, validates form input, sets flash messages/redirects, serves embedded static assets/media, handles storage/backup/cloud actions. |
+| `src/handlers.rs` | UI-facing request handling: renders pages, validates form input, sets flash messages/redirects, serves embedded static assets/media, handles note image downloads, deck export and storage/backup/cloud actions. |
 | `src/i18n.rs` | UI text/localization (EN/PT-BR labels, messages, errors, flash strings). |
 
 Static CSS/JS are embedded into the binary at compile time via `include_str!`; rebuild (`cargo build` / `cargo run`) after editing files in `static/`.
@@ -217,7 +219,8 @@ src/
   models.rs     note types, occlusion shape validation, template keys
   db.rs         SQLite schema, queries, scheduling queue, stats
   fsrs.rs       FSRS-6 memory model + scheduler tests
-  storage.rs    External data paths, ZIP backup/restore, SHA-256 verification, S3-compatible sync
+  storage.rs    External data paths, ZIP backup/restore, on-demand deck export, SHA-256 verification, S3-compatible sync
+  media_render.rs  Rasterizes occlusion shapes onto images for downloads
   i18n.rs       EN / PT-BR strings and helpers
 static/
   app.css                 Full responsive light/dark stylesheet (open-book typed monochrome theme)
@@ -235,9 +238,12 @@ static/
 | `POST /decks/{id}/edit` | Update deck settings |
 | `POST /decks/{id}/delete` | Delete deck |
 | `GET /decks/{id}/review` | Start review or show session-done page |
+| `GET /decks/{id}/notes` | Note viewer (`?note={id}` selects the current note) |
+| `GET /decks/{id}/download` | Build and download a deck ZIP on demand |
 | `GET/POST /decks/{id}/notes/new` | Choose note type / create note |
 | `GET/POST /notes/{id}/edit` | Edit note |
 | `POST /notes/{id}/delete` | Delete note |
+| `GET /notes/{id}/image` | Download a note image (`?slot=question\|answer` for Image Q&A; `?occluded=1` renders occlusion masks) |
 | `GET /review/{id}` | Show question (`?show=1` for answer) |
 | `POST /review/{id}/answer` | Submit rating (`rating=1..4`) |
 | `POST /review/undo` | Undo last review |
