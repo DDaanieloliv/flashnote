@@ -325,10 +325,10 @@ impl BookSpread {
     }
 }
 
-/// Ordered leaves of the volume, matching the typed folios (01–14).
+/// Ordered leaves of the volume, matching the typed folios (01–16).
 /// Deck-scoped leaves (slots 1..=4) are skipped when there is no deck in context,
 /// so from `/decks` the next edge turns straight to `/stats` (several leaves ahead).
-const LEAF_SLOTS: usize = 7;
+const LEAF_SLOTS: usize = 8;
 
 fn leaf_slot(path: &str) -> Option<usize> {
     let (path_only, query) = match path.split_once('?') {
@@ -347,6 +347,7 @@ fn leaf_slot(path: &str) -> Option<usize> {
         ["notes", _, "edit"] => Some(3),
         ["stats"] => Some(5),
         ["storage", ..] => Some(6),
+        ["import"] => Some(7),
         _ => None,
     }
 }
@@ -371,6 +372,7 @@ fn leaf_url(slot: usize, deck: Option<&str>) -> Option<String> {
         }),
         5 => Some("/stats".to_string()),
         6 => Some("/storage".to_string()),
+        7 => Some("/import".to_string()),
         _ => None,
     }
 }
@@ -814,6 +816,7 @@ pub fn decks_page(
                 h1 { (lang.t("decks_title")) }
                 p class="sub" { (lang.t("decks_subtitle")) }
             }
+            a class="deck-download" href="/import" { (lang.t("import_link")) }
         }
         @if let Some(err) = error {
             div class="alert alert-error" role="alert" { (err) }
@@ -977,6 +980,8 @@ pub fn deck_detail_page(
                 a class="deck-download" href=(format!("/decks/{}/download", deck.id)) download title=(lang.t("deck_download_hint")) {
                     "↓ " (lang.t("deck_download"))
                 }
+                span class="deck-hero-sep" aria-hidden="true" { "·" }
+                a class="deck-download" href=(format!("/import?deck={}", deck.id)) { (lang.t("import_merge_button")) }
             }
         }
 
@@ -2367,4 +2372,137 @@ pub fn storage_page(lang: Lang, next: &str, flash: Option<&str>, data: &StorageD
     };
     layout(lang, lang.t("storage_title"), "storage", next, flash,
         BookSpread::spread(lang.t("storage_title"), ("13", "14"), left, right))
+}
+
+// ---------------------------------------------------------------------------
+// Import
+// ---------------------------------------------------------------------------
+
+pub struct ImportSummary {
+    pub deck_id: i64,
+    pub notes_added: usize,
+    pub notes_skipped: usize,
+    pub cards_added: usize,
+    pub images_added: usize,
+}
+
+pub struct ImportPageData<'a> {
+    pub decks: &'a [Deck],
+    pub selected_deck: Option<i64>,
+    pub name: &'a str,
+    pub error: Option<&'a str>,
+    pub report: Option<&'a ImportSummary>,
+}
+
+pub fn import_page(
+    lang: Lang,
+    next: &str,
+    flash: Option<&str>,
+    data: &ImportPageData<'_>,
+) -> Html {
+    let left = html! {
+        div class="page-head" {
+            div {
+                h1 { (lang.t("import_title")) }
+                p class="sub" { (lang.t("import_subtitle")) }
+            }
+        }
+        @if let Some(err) = data.error {
+            div class="alert alert-error" role="alert" { (err) }
+        }
+        @if let Some(report) = data.report {
+            section class="panel import-report" {
+                div class="panel-head" {
+                    h2 { (lang.t("import_done_title")) }
+                }
+                dl class="storage-facts" {
+                    div {
+                        dt { (lang.t("import_result_notes")) }
+                        dd { (report.notes_added) }
+                    }
+                    div {
+                        dt { (lang.t("import_result_skipped")) }
+                        dd { (report.notes_skipped) }
+                    }
+                    div {
+                        dt { (lang.t("import_result_cards")) }
+                        dd { (report.cards_added) }
+                    }
+                    div {
+                        dt { (lang.t("import_result_images")) }
+                        dd { (report.images_added) }
+                    }
+                }
+                div class="btn-row" {
+                    a class="btn btn-primary btn-sm" href=(format!("/decks/{}", report.deck_id)) { (lang.t("import_open_deck")) }
+                    a class="btn btn-outline btn-sm" href="/import" { (lang.t("import_another")) }
+                }
+            }
+        }
+        section class="panel import-panel" {
+            div class="panel-head" {
+                h2 { (lang.t("import_title")) }
+            }
+            form class="form-grid import-form" method="post" action="/import" enctype="multipart/form-data" {
+                div class="field" {
+                    label for="import-file" { (lang.t("import_file_label")) }
+                    input id="import-file" name="file" type="file" required
+                        accept=".zip,.apkg,.colpkg,.csv,.tsv,.md,.markdown,text/csv,text/markdown,application/zip,application/octet-stream";
+                    p class="help" { (lang.t("import_file_hint")) }
+                }
+                div class="field" {
+                    label for="import-deck" { (lang.t("import_target_label")) }
+                    select id="import-deck" name="deck_id" {
+                        option value="" selected[data.selected_deck.is_none()] { (lang.t("import_target_new")) }
+                        @for deck in data.decks {
+                            option value=(deck.id) selected[data.selected_deck == Some(deck.id)] {
+                                (lang.t("import_merge_into")) (deck.name)
+                            }
+                        }
+                    }
+                }
+                div class="field" {
+                    label for="import-name" { (lang.t("import_name_label")) }
+                    input id="import-name" name="name" type="text" value=(data.name)
+                        maxlength="120" placeholder=(lang.t("import_name_placeholder")) autocomplete="off";
+                    p class="help" { (lang.t("import_name_help")) }
+                }
+                div class="form-actions" {
+                    button class="btn btn-primary" type="submit" { (lang.t("import_submit")) }
+                }
+            }
+        }
+    };
+    let right = html! {
+        div class="margin-label" { (lang.t("import_formats_title")) }
+        section class="panel import-guide" {
+            div class="panel-head" {
+                h2 { (lang.t("import_formats_title")) }
+            }
+            div class="import-format-list" {
+                article class="import-format-item" {
+                    h3 { (lang.t("import_format_deck_title")) }
+                    p { (lang.t("import_format_deck_body")) }
+                }
+                article class="import-format-item" {
+                    h3 { (lang.t("import_format_anki_title")) }
+                    p { (lang.t("import_format_anki_body")) }
+                }
+                article class="import-format-item" {
+                    h3 { (lang.t("import_format_csv_title")) }
+                    p { (lang.t("import_format_csv_body")) }
+                }
+                article class="import-format-item" {
+                    h3 { (lang.t("import_format_markdown_title")) }
+                    p { (lang.t("import_format_markdown_body")) }
+                }
+            }
+            div class="import-safety" {
+                h3 { (lang.t("import_limits_title")) }
+                p { (lang.t("import_limits_body")) }
+            }
+        }
+    };
+    layout(lang, lang.t("import_title"), "import", next, flash,
+        BookSpread::spread(lang.t("import_title"), ("15", "16"), left, right))
 }

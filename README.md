@@ -116,6 +116,24 @@ The server binds to localhost by default and has no authentication. If you expos
 - Tags are comma/space separated and shown as `#tag` chips.
 - Deleting a note removes its cards and review history; deleting a deck removes its notes and cards.
 
+### Importing and merging
+
+Open **Import** from the deck list (or **Import / merge** on a deck page) to bring existing material into FlashNote. The destination can be a new deck (with an optional name override) or an existing deck for merging.
+
+Supported inputs:
+
+- **FlashNote deck ZIP** (`deck.json` v1): restores deck settings, Basic / Basic reversed / Image Q&A / Image occlusion notes, tags, images and card scheduling. Merging into an existing deck keeps its settings and skips notes with identical type, fields and tags.
+- **Anki package** (`.apkg` / `.colpkg`, including zstd-compressed `collection.anki21b` databases and media maps): imports Basic, Basic reversed, Cloze (split into one Basic note per cloze number) and image-bearing Basic cards (converted to Image Q&A). Scheduling state, due dates, reps/lapses and review history approximations are mapped into FSRS fields. Anki Image Occlusion note types are rejected as unsupported rather than imported partially.
+- **CSV / TSV** (`.csv`, `.tsv` or delimiter-detected text): quoted fields, embedded newlines, comma / semicolon / tab / pipe delimiters, optional header row (`front`/`back`, `question`/`answer`, `type`, `tags` and Portuguese equivalents), and Anki-style `#separator`, `#columns`, `#html`, `#tags column` and `#notetype column` directives.
+- **Markdown** (`.md` / `.markdown` or recognized text): `## Front` / `## Back` or `## Question` / `## Answer` sections separated by `---`, `Front:` / `Back:` / `Q:` / `A:` blocks, and simple two-block fallbacks. Metadata such as `Type` and `Tags` is honored.
+
+Import safety and limits:
+
+- Uploads are capped at **128 MB**; text imports at 32 MB; archives are capped at 10,000 entries and 512 MB total uncompressed data.
+- ZIP entries are never extracted by path; traversal names, backslashes and absolute paths are rejected. Parsed collection SQLite databases are opened from a temporary copy in read-only, query-only mode.
+- Images are validated by content (PNG/JPEG/WebP/GIF, dimensions 1–30,000, max 15 MB each) and stored under server-generated UUID filenames. Identical existing images can be reused during merge.
+- Imports are atomic: all media writes and database rows happen in one transaction, with newly written files removed on failure. Duplicate imports can be repeated safely in merge mode.
+
 ### Note types
 
 | Type | Fields | Cards generated |
@@ -194,11 +212,11 @@ UI responsibilities are split by file:
 
 | File | UI responsibility |
 | --- | --- |
-| `src/views.rs` | Server-rendered HTML structure for every page (Maud templates): `BookSpread` verso/recto composition, ordered leaf slots and BookReader-style edge strips, running heads/folios, top bar/brand markup, deck/note/review/stats/storage pages, forms, tables, SVG occlusion rendering in review cards. |
+| `src/views.rs` | Server-rendered HTML structure for every page (Maud templates): `BookSpread` verso/recto composition, ordered leaf slots and BookReader-style edge strips, running heads/folios, top bar/brand markup, deck/note/review/stats/storage/import pages, forms, tables, SVG occlusion rendering in review cards. |
 | `static/app.css` | Visual design and layout: palette/tokens, typography, open-book spread (gutter, striped leaf edges, hover hairline/label, running heads, folios, fold-out plate, responsive stacking, leaf-flip stage), notebook ruled inputs, typed brand/caret animation, review/stats/storage styling, light/dark theme behavior. |
 | `static/app.js` | Progressive UI behavior: review keyboard shortcuts, confirm dialogs, submit locking, image upload/drag-drop widgets, BookReader-style edge scrubbing and 2-up page-turn animation, small form UX. |
 | `static/occlusion-editor.js` | Interactive occlusion editor UI: SVG canvas drawing (rect/ellipse/polygon), selection/drag/delete/undo, preview rendering, shape serialization for note forms. |
-| `src/handlers.rs` | UI-facing request handling: renders pages, validates form input, sets flash messages/redirects, serves embedded static assets/media, handles note image downloads, deck export and storage/backup/cloud actions. |
+| `src/handlers.rs` | UI-facing request handling: renders pages, validates form input, sets flash messages/redirects, serves embedded static assets/media, handles note image downloads, deck export/import and storage/backup/cloud actions. |
 | `src/i18n.rs` | UI text/localization (EN/PT-BR labels, messages, errors, flash strings). |
 
 Static CSS/JS are embedded into the binary at compile time via `include_str!`; rebuild (`cargo build` / `cargo run`) after editing files in `static/`.
@@ -220,6 +238,7 @@ src/
   db.rs         SQLite schema, queries, scheduling queue, stats
   fsrs.rs       FSRS-6 memory model + scheduler tests
   storage.rs    External data paths, ZIP backup/restore, on-demand deck export, SHA-256 verification, S3-compatible sync
+  import.rs     Safe importers for FlashNote decks, Anki packages, CSV/TSV and Markdown (validation, media reuse, transactions)
   media_render.rs  Rasterizes occlusion shapes onto images for downloads
   i18n.rs       EN / PT-BR strings and helpers
 static/
@@ -248,6 +267,8 @@ static/
 | `POST /review/{id}/answer` | Submit rating (`rating=1..4`) |
 | `POST /review/undo` | Undo last review |
 | `GET /stats` | Statistics |
+| `GET/POST /import` | Import page / upload a FlashNote deck, Anki package, CSV/TSV or Markdown file (`multipart/form-data` fields `file`, optional `name`, `deck_id`) |
+| `POST /decks/import` | Alias for import upload |
 | `GET /storage` | Storage/backups/cloud sync page |
 | `POST /storage/backup` | Create manual ZIP backup |
 | `POST /storage/restore` | Restore uploaded ZIP backup |
@@ -269,4 +290,5 @@ Forms use POST-redirect-GET with `?flash=...` feedback messages. The media API r
 - SQLite uses a single connection guarded by a mutex; this is appropriate for a personal, low-concurrency use.
 - Dates for day boundaries use the server's local timezone.
 - Cloud sync targets S3-compatible object storage; the built-in client signs requests (SigV4) and verifies archive SHA-256 before restore.
-- `cargo test` runs unit tests for FSRS, validation, i18n coverage, database flows, and storage/backup/S3 round-trip behavior (including tampered-archive rejection).
+- Anki import approximates scheduling (including due-date mapping and factor-to-difficulty); Anki note types other than Basic, Basic reversed, Cloze and basic image-bearing models (notably Image Occlusion) are not imported.
+- `cargo test` runs unit tests for FSRS, validation, i18n coverage, database flows, importers (FlashNote deck/merge, CSV, Markdown, Anki, limits and rollback), and storage/backup/S3 round-trip behavior (including tampered-archive rejection).

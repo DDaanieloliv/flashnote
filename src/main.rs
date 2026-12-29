@@ -2,6 +2,7 @@ mod db;
 mod fsrs;
 mod handlers;
 mod i18n;
+mod import;
 mod media_render;
 mod models;
 mod storage;
@@ -118,6 +119,17 @@ async fn main() {
         .route("/review/{id}", get(handlers::review_card))
         .route("/review/{id}/answer", post(handlers::answer_card))
         .route("/stats", get(handlers::stats_page))
+        .route(
+            "/import",
+            get(handlers::import_page)
+                .post(handlers::import_submit)
+                .layer(DefaultBodyLimit::max(import::MAX_IMPORT_UPLOAD_BYTES + 1024 * 1024)),
+        )
+        .route(
+            "/decks/import",
+            post(handlers::import_submit)
+                .layer(DefaultBodyLimit::max(import::MAX_IMPORT_UPLOAD_BYTES + 1024 * 1024)),
+        )
         .route("/storage", get(handlers::storage_page))
         .route("/storage/backup", post(handlers::create_backup))
         .route(

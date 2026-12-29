@@ -389,6 +389,98 @@ fn insert_new_card(
     Ok(())
 }
 
+/// Scheduling snapshot for a card imported from a deck export or Anki package.
+#[derive(Clone, Debug)]
+pub struct ImportedCard {
+    pub template_key: String,
+    pub state: CardState,
+    pub due: i64,
+    pub stability: f64,
+    pub difficulty: f64,
+    pub reps: i64,
+    pub lapses: i64,
+    pub last_review: Option<i64>,
+    pub elapsed_days: i64,
+    pub scheduled_days: i64,
+    pub step_index: i64,
+}
+
+/// Insert a note together with pre-built cards (used by the importers).
+/// The caller is responsible for running this inside a transaction.
+pub fn insert_imported_note(
+    conn: &Connection,
+    deck_id: i64,
+    note_type: NoteType,
+    fields_json: &str,
+    tags: &str,
+    cards: &[ImportedCard],
+    now: i64,
+) -> rusqlite::Result<i64> {
+    conn.execute(
+        "INSERT INTO notes (deck_id, note_type, fields, tags, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![deck_id, note_type.as_str(), fields_json, tags, now, now],
+    )?;
+    let note_id = conn.last_insert_rowid();
+    for card in cards {
+        conn.execute(
+            "INSERT INTO cards (
+                note_id, deck_id, template_key, state, due, stability, difficulty,
+                reps, lapses, last_review, elapsed_days, scheduled_days, step_index, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                note_id,
+                deck_id,
+                card.template_key,
+                card.state.as_i64(),
+                card.due,
+                card.stability,
+                card.difficulty,
+                card.reps,
+                card.lapses,
+                card.last_review,
+                card.elapsed_days,
+                card.scheduled_days,
+                card.step_index,
+                now
+            ],
+        )?;
+    }
+    Ok(note_id)
+}
+
+/// True when the deck already contains an identical note (type, fields and tags).
+pub fn note_exists_exact(
+    conn: &Connection,
+    deck_id: i64,
+    note_type: NoteType,
+    fields_json: &str,
+    tags: &str,
+) -> rusqlite::Result<bool> {
+    let found: i64 = conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM notes
+            WHERE deck_id=?1 AND note_type=?2 AND fields=?3 AND tags=?4
+         )",
+        params![deck_id, note_type.as_str(), fields_json, tags],
+        |r| r.get(0),
+    )?;
+    Ok(found != 0)
+}
+
+/// Find existing media rows with the same original name and byte size. Used by
+/// importers to reuse identical images instead of creating duplicates.
+pub fn find_media_by_name_size(
+    conn: &Connection,
+    original_name: &str,
+    size: i64,
+) -> rusqlite::Result<Vec<Media>> {
+    let mut stmt = conn.prepare(
+        "SELECT * FROM media WHERE original_name=?1 AND size=?2 ORDER BY created_at ASC, id ASC",
+    )?;
+    let rows = stmt.query_map(params![original_name, size], media_from_row)?;
+    rows.collect()
+}
+
 pub fn create_note(
     conn: &Connection,
     deck_id: i64,

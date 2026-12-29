@@ -18,6 +18,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::db;
+use crate::import::{self, ImportMode};
 use crate::fsrs::{self, Rating};
 use crate::storage::{BackupInfo, Storage};
 use crate::i18n::{format_duration, Lang};
@@ -1483,6 +1484,318 @@ pub async fn download_note_image(
                 "err_download_failed",
             )
         })
+}
+
+// ---------------------------------------------------------------------------
+// Import
+// ---------------------------------------------------------------------------
+
+fn query_usize(q: &HashMap<String, String>, key: &str) -> usize {
+    q.get(key)
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(1_000_000)
+}
+
+fn import_report_from_query(q: &HashMap<String, String>) -> Option<views::ImportSummary> {
+    q.get("done")?;
+    let deck_id = q.get("deck").and_then(|v| v.trim().parse::<i64>().ok())?;
+    Some(views::ImportSummary {
+        deck_id,
+        notes_added: query_usize(q, "notes_added"),
+        notes_skipped: query_usize(q, "notes_skipped"),
+        cards_added: query_usize(q, "cards_added"),
+        images_added: query_usize(q, "images_added"),
+    })
+}
+
+fn render_import_page(
+    conn: &Connection,
+    lang: Lang,
+    next: &str,
+    flash: Option<&str>,
+    selected_deck: Option<i64>,
+    name: &str,
+    error: Option<&str>,
+    report: Option<&views::ImportSummary>,
+    status: StatusCode,
+) -> Result<Response, AppError> {
+    let decks = db::list_decks(conn).map_err(|e| AppError::db(lang, next, e))?;
+    let selected_deck = selected_deck.filter(|id| decks.iter().any(|d| d.id == *id));
+    let report = report.filter(|r| decks.iter().any(|d| d.id == r.deck_id));
+    let data = views::ImportPageData {
+        decks: &decks,
+        selected_deck,
+        name,
+        error,
+        report,
+    };
+    let page = views::import_page(lang, next, flash, &data);
+    Ok((status, Html(page.into_string())).into_response())
+}
+
+pub async fn import_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    OriginalUri(uri): OriginalUri,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Response, AppError> {
+    let lang = Lang::from_headers(&headers);
+    let next = current_next(&uri);
+    let flash = flash_from(&q);
+    let selected_deck = q.get("deck").and_then(|v| v.trim().parse::<i64>().ok());
+    let report = import_report_from_query(&q);
+    let conn = state.db.lock();
+    render_import_page(
+        &conn,
+        lang,
+        &next,
+        flash,
+        selected_deck,
+        "",
+        None,
+        report.as_ref(),
+        StatusCode::OK,
+    )
+}
+
+pub async fn import_submit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    OriginalUri(uri): OriginalUri,
+    mut multipart: Multipart,
+) -> Result<Response, AppError> {
+    let lang = Lang::from_headers(&headers);
+    let next = current_next(&uri);
+
+    let mut uploaded: Option<(Vec<u8>, String)> = None;
+    let mut name = String::new();
+    let mut deck_raw = String::new();
+    let mut upload_error: Option<&'static str> = None;
+
+    loop {
+        match multipart.next_field().await {
+            Ok(Some(field)) => {
+                let field_name = field.name().unwrap_or("").to_string();
+                match field_name.as_str() {
+                    "file" => {
+                        let filename = field.file_name().unwrap_or("").to_string();
+                        match field.bytes().await {
+                            Ok(bytes) => {
+                                if bytes.len() > import::MAX_IMPORT_UPLOAD_BYTES {
+                                    upload_error = Some("err_import_too_large");
+                                    break;
+                                }
+                                uploaded = Some((bytes.to_vec(), filename));
+                            }
+                            Err(e) => {
+                                eprintln!("[flashnote] import upload read error: {e}");
+                                upload_error = Some(if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                                    "err_import_too_large"
+                                } else {
+                                    "err_import_bad_upload"
+                                });
+                                break;
+                            }
+                        }
+                    }
+                    "name" => match field.bytes().await {
+                        Ok(bytes) => {
+                            let text = String::from_utf8_lossy(&bytes);
+                            name = text.trim().chars().take(120).collect();
+                        }
+                        Err(e) => {
+                            eprintln!("[flashnote] import name read error: {e}");
+                            upload_error = Some("err_import_bad_upload");
+                            break;
+                        }
+                    },
+                    "deck_id" => match field.bytes().await {
+                        Ok(bytes) => {
+                            deck_raw = String::from_utf8_lossy(&bytes).trim().to_string();
+                        }
+                        Err(e) => {
+                            eprintln!("[flashnote] import target read error: {e}");
+                            upload_error = Some("err_import_bad_upload");
+                            break;
+                        }
+                    },
+                    _ => {}
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                eprintln!("[flashnote] import multipart error: {e}");
+                upload_error = Some(if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                    "err_import_too_large"
+                } else {
+                    "err_import_bad_upload"
+                });
+                break;
+            }
+        }
+    }
+
+    let selected_hint = deck_raw.parse::<i64>().ok();
+    if let Some(code) = upload_error {
+        let status = if code == "err_import_too_large" {
+            StatusCode::PAYLOAD_TOO_LARGE
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        let conn = state.db.lock();
+        return render_import_page(
+            &conn,
+            lang,
+            &next,
+            None,
+            selected_hint,
+            &name,
+            Some(lang.t(code)),
+            None,
+            status,
+        );
+    }
+
+    let Some((bytes, filename)) = uploaded else {
+        let conn = state.db.lock();
+        return render_import_page(
+            &conn,
+            lang,
+            &next,
+            None,
+            selected_hint,
+            &name,
+            Some(lang.t("err_import_no_file")),
+            None,
+            StatusCode::BAD_REQUEST,
+        );
+    };
+    if bytes.is_empty() {
+        let conn = state.db.lock();
+        return render_import_page(
+            &conn,
+            lang,
+            &next,
+            None,
+            selected_hint,
+            &name,
+            Some(lang.t("err_import_no_file")),
+            None,
+            StatusCode::BAD_REQUEST,
+        );
+    }
+
+    let mode = if deck_raw.trim().is_empty() {
+        ImportMode::NewDeck
+    } else {
+        match deck_raw.trim().parse::<i64>() {
+            Ok(id) if id > 0 => ImportMode::Merge(id),
+            _ => {
+                let conn = state.db.lock();
+                return render_import_page(
+                    &conn,
+                    lang,
+                    &next,
+                    None,
+                    None,
+                    &name,
+                    Some(lang.t("err_import_target")),
+                    None,
+                    StatusCode::BAD_REQUEST,
+                );
+            }
+        }
+    };
+    let name_override = if name.trim().is_empty() {
+        None
+    } else {
+        Some(name.clone())
+    };
+
+    let db = state.db.clone();
+    let media_dir = state.media_dir.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let conn = db.lock();
+        import::import_bytes(
+            &conn,
+            &media_dir,
+            &bytes,
+            &filename,
+            mode,
+            name_override.as_deref(),
+            now_ts(),
+        )
+    })
+    .await;
+
+    let result = match result {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[flashnote] import task failed: {e}");
+            let conn = state.db.lock();
+            return render_import_page(
+                &conn,
+                lang,
+                &next,
+                None,
+                selected_hint,
+                &name,
+                Some(lang.t("err_import_failed")),
+                None,
+                StatusCode::INTERNAL_SERVER_ERROR,
+            );
+        }
+    };
+
+    match result {
+        Ok(report) => {
+            println!(
+                "[flashnote] imported {:?} into deck {}: {} notes added, {} skipped, {} cards, {} images",
+                report.format,
+                report.deck_id,
+                report.notes_added,
+                report.notes_skipped,
+                report.cards_added,
+                report.images_added
+            );
+            Ok(redirect(format!(
+                "/import?done=1&deck={}&notes_added={}&notes_skipped={}&cards_added={}&images_added={}",
+                report.deck_id,
+                report.notes_added,
+                report.notes_skipped,
+                report.cards_added,
+                report.images_added
+            )))
+        }
+        Err(err) => {
+            if err.internal {
+                eprintln!("[flashnote] import error: {}", err.detail);
+            }
+            let key = if err.internal { "err_import_failed" } else { err.code };
+            let status = if err.internal {
+                StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                match err.code {
+                    "err_import_too_large" | "err_import_limit" => StatusCode::PAYLOAD_TOO_LARGE,
+                    "err_import_no_file" | "err_import_target" => StatusCode::BAD_REQUEST,
+                    _ => StatusCode::UNPROCESSABLE_ENTITY,
+                }
+            };
+            let conn = state.db.lock();
+            render_import_page(
+                &conn,
+                lang,
+                &next,
+                None,
+                selected_hint,
+                &name,
+                Some(lang.t(key)),
+                None,
+                status,
+            )
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
